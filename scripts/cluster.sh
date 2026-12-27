@@ -271,12 +271,22 @@ hand_over() {
 		done
 }
 
+read_argocd() {
+	local try=1
+	until argocd=$(kubectl kustomize argocd); do
+		[ "$try" -lt 5 ] || refuse "Argo CD's manifest could not be downloaded in five tries. The last error is above. Nothing was changed."
+		echo "Argo CD's manifest could not be downloaded. Trying again in 10 seconds." >&2
+		sleep 10
+		try=$((try + 1))
+	done
+}
+
 follow() {
 	wait_for_others
 	find_cluster
 	$exists || refuse "There is no cluster $cluster. Run first: scripts/cluster.sh start"
 	must_answer
-	local settings address follower url port
+	local settings address argocd follower url port
 	settings=$(helm get values platform --namespace "$namespace" --output json | jq --compact-output 'del(.gateway.image)') ||
 		refuse "The platform does not run in the cluster $cluster. Run first: scripts/cluster.sh start"
 	address=$(kubectl --namespace default get endpointslice kubernetes -o jsonpath='{.endpoints[0].addresses[0]}')
@@ -286,7 +296,8 @@ follow() {
 		public=false url=git@github.com:$repository.git port=22
 		gh api "repos/$repository/keys" --silent || refuse "gh cannot read the deploy keys of $repository. Sign in with an account that can manage them. Nothing was changed."
 	fi
-	kubectl kustomize argocd | sed "s/KUBERNETES_ADDRESS/$address/; s/GITHUB_PORT/$port/" | kubectl apply --server-side --force-conflicts -f -
+	read_argocd
+	sed "s/KUBERNETES_ADDRESS/$address/; s/GITHUB_PORT/$port/" <<<"$argocd" | kubectl apply --server-side --force-conflicts -f -
 	kubectl wait --for=condition=Established crd/applications.argoproj.io crd/appprojects.argoproj.io
 	follower=argocd-$cluster-$(openssl rand -hex 4)
 	$public || make_deploy_key "$follower"

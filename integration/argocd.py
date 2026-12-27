@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ ARGOCD = "--namespace=argocd"
 REPO_SERVER = {"app.kubernetes.io/name": "argocd-repo-server"}
 GIT = {"app": "git"}
 GIT_PORT = 9418
+LONGEST_FOLLOW_SECONDS = 1200
 GIT_URL = f"git://git:{GIT_PORT}/deploy"
 SERVE = "mkdir /srv/deploy && exec git daemon --export-all --base-path=/srv"
 COMMIT = """
@@ -149,13 +151,11 @@ def following(cluster: Cluster, folder: Path) -> Generator[subprocess.Popen[byte
         ) as process,
     ):
         try:
-            wait_until(
-                lambda: (
-                    "Argo CD follows" in log.read_text() or process.poll() is not None
-                ),
-            )
-            if process.poll() is not None:
-                raise RuntimeError(log.read_text())
+            deadline = time.monotonic() + LONGEST_FOLLOW_SECONDS
+            while "Argo CD follows" not in log.read_text():
+                if process.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(log.read_text())
+                time.sleep(2)
             yield process
         finally:
             process.terminate()

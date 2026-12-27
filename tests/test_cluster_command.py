@@ -27,6 +27,12 @@ ENDS_THE_WATCH = f"""case "$*" in
 *"get application platform"*) rm "$HOME"/.local/state/*/*/config.following ;;
 *" apply "* | "apply "*) cat >>"$HOME/applied" ;;
 esac"""
+GETS_THE_MANIFEST_ON_THE_SECOND_TRY = f"""if [ "$*" = "kustomize argocd" ] &&
+[ ! -e "$HOME/tried" ]; then
+touch "$HOME/tried"
+{DOES_NOT_ANSWER}
+fi
+{ENDS_THE_WATCH}"""
 FINDS_ONE_KEY = """echo "$@" >>"$HOME/gh-calls"
 case "$*" in *--paginate*) echo 17 ;; esac"""
 
@@ -150,6 +156,25 @@ def test_follow_reads_a_public_repository_without_a_key_or_a_login(
     assert f"crictl pull {PUBLISHED}\n" in (tmp_path / "docker-calls").read_text()
     assert not (tmp_path / "gh-calls").exists()
     assert not (state / "config.deploy-key").exists()
+
+
+def test_follow_tries_again_when_the_download_of_argo_cd_fails(tmp_path: Path) -> None:
+    state = tmp_path / ".local/state/local-llm-platform/clusters"
+    state.mkdir(parents=True)
+    (state / "config.kubeconfig").write_text("made-up login")
+    write_programs(tmp_path, curl="printf 200", helm="echo '{}'", sleep="")
+
+    followed = cluster_command(
+        tmp_path,
+        "follow",
+        docker=HAS_NO_IMAGE,
+        kubectl=GETS_THE_MANIFEST_ON_THE_SECOND_TRY,
+        CLUSTER_NAME="config",
+    )
+
+    assert followed.code == 0, followed.err
+    assert "made-up error" in followed.err
+    assert "kind: NetworkPolicy\n" in (tmp_path / "applied").read_text()
 
 
 def test_start_says_how_to_keep_the_database_when_the_login_is_lost(
