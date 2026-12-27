@@ -1,0 +1,317 @@
+# Extract from a one-off run, to read and not to run: it waits for a merge to main, and record.sh, quota.sh and browser.sh, which record it, are not published. It can also change Docker Desktop's memory limit.
+"""The way of one real merge to a running cluster on this Mac. Read-only on GitHub, apart from the deploy key that
+scripts/cluster.sh follow makes and scripts/cluster.sh remove deletes. Somebody else does the merge.
+Command: bash record.sh <checkout>. The model is the fake one from the tests."""
+import builtins, http.client, json, os, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+REPO = "Felix-Klavetoft/local-llm-platform"
+CHECKOUT = Path(sys.argv[1]).resolve()
+HERE = Path(__file__).resolve().parent
+OUT = HERE / "run1"
+CLUSTER, PORT, MODEL_PORT = "llp-merge-run", 18290, int(os.environ.get("MODEL_PORT", "8100"))
+MODEL = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
+WHOLE_RUN, FOR_MERGE, FOR_GITHUB, FOR_ROLLOUT = 100 * 60, 30 * 60, 45 * 60, 8 * 60
+GITHUB_EVERY = float(os.environ.get("GITHUB_EVERY", "20"))
+AFTERWARDS = float(os.environ.get("AFTERWARDS", "30"))
+HOME = Path.home()
+KUBECONFIG = HOME / f".local/state/local-llm-platform/clusters/{CLUSTER}.kubeconfig"
+DOCKER = HOME / "Library/Group Containers/group.com.docker/settings-store.json"
+WORK = Path(tempfile.mkdtemp(prefix="llp-merge-run."))
+START = WORK / "start"
+KEYS = {"RELAY_KEY": secrets.token_hex(32), "SUPERVISOR_KEY": secrets.token_hex(32)}
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("GATEWAY_", "PG", "UV_", "UVICORN_"))} | KEYS | {
+    "CLUSTER_NAME": CLUSTER, "CLUSTER_PORT": str(PORT), "PYTHONPATH": "", "OUT": str(OUT), "SCENE_KUBECONFIG": str(KUBECONFIG), "GATEWAY": f"http://127.0.0.1:{PORT}"}
+FAKE = ("import os, uvicorn, tests.fake_model as m; m.KEY = os.environ['RELAY_KEY']; echo = m.Prompt.last_words.fget; "
+        "m.Prompt.last_words = property(lambda p: 'This is a made-up answer from the fake model.'.split(' ') if p.messages[-1].content.endswith(('?', '.')) else echo(p)); "
+        f"uvicorn.run(m.create_app(), host='127.0.0.1', port={MODEL_PORT}, log_level='warning')")
+table: list[tuple[str, float, str]] = []
+processes: list[subprocess.Popen] = []
+
+
+class Stop(Exception):
+    pass
+
+
+def print(*text, **settings):
+    try: builtins.print(*text, **settings)
+    except OSError: pass
+
+
+def clock(at): return datetime.fromtimestamp(at).strftime("%H:%M:%S")
+def parse(text): return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+def say(text, at=None): print(f"{clock(at or time.time())}  {text}", flush=True)
+def head(text): print(f"\n\x1b[1m{text}\x1b[0m", flush=True)
+
+
+def step(name, at, source):
+    if name not in [row[0] for row in table]:
+        table.append((name, at, source)); say(name, at)
+
+
+def run(*command, log=None, check=True, cwd=None, timeout=15 * 60):
+    out = open(OUT / log, "a") if log else subprocess.PIPE
+    done = subprocess.run(command, cwd=cwd or START, env=ENV, stdin=subprocess.DEVNULL, stdout=out,
+                          stderr=subprocess.STDOUT if log else subprocess.PIPE, text=True, timeout=timeout)
+    if log: out.close()
+    if check and done.returncode:
+        tail = (OUT / log).read_text()[-1500:] if log else done.stderr[-1500:]
+        raise Stop(f"{' '.join(command)[:120]} ended with {done.returncode}: {tail}")
+    return done.stdout or ""
+
+
+def github(path):
+    for _ in range(4):
+        done = subprocess.run(("gh", "api", f"repos/{REPO}/{path}"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if not done.returncode: return json.loads(done.stdout)
+        time.sleep(5)
+    raise Stop(f"GitHub did not answer {path}: {done.stderr[-300:]}")
+
+
+def kube(*args, namespace="local-llm-platform", check=True):
+    text = run("kubectl", f"--kubeconfig={KUBECONFIG}", f"--namespace={namespace}", *args, check=check)
+    return json.loads(text) if "json" in args and text else text
+
+
+def deployed():
+    tip = github("commits/deploy")
+    text = subprocess.run(("gh", "api", "-H", "Accept: application/vnd.github.raw", f"repos/{REPO}/contents/image.yaml?ref={tip['sha']}"),
+                          stdout=subprocess.PIPE, text=True, check=True).stdout
+    image = re.search(r"image: (\S+:([0-9a-f]{40})@(sha256:[0-9a-f]{64}))", text)
+    return tip["sha"], parse(tip["commit"]["committer"]["date"]), *image.groups()
+
+
+def model_answers():
+    line = http.client.HTTPConnection("127.0.0.1", MODEL_PORT, timeout=5)
+    try:
+        line.request("GET", "/versions/any/health", headers={"Authorization": f"Bearer {KEYS['RELAY_KEY']}"})
+        return line.getresponse().status == 200
+    except OSError:
+        return False
+    finally:
+        line.close()
+
+
+def start_model():
+    with socket.socket() as other:
+        if other.connect_ex(("127.0.0.1", MODEL_PORT)) == 0: raise Stop(f"another program has port {MODEL_PORT}, where the fake model has to answer")
+    model = subprocess.Popen((START / ".venv/bin/python", "-c", FAKE), cwd=START, env=ENV, stdin=subprocess.DEVNULL, stdout=open(OUT / "model.txt", "w"), stderr=subprocess.STDOUT)
+    processes.append(model)
+    for _ in range(60):
+        if model_answers(): return
+        if model.poll() is not None: break
+        time.sleep(0.5)
+    raise Stop(f"the fake model does not answer: {(OUT / 'model.txt').read_text()[-500:]}")
+
+
+class Traffic:
+    """Two clients. Each sends one streamed chat a second: one keeps its connection, one opens a new one each time."""
+    def __init__(self, key):
+        self.key, self.chats, self.over = key, [], threading.Event()
+        self.file = open(OUT / "chats.txt", "w")
+        self.threads = [threading.Thread(target=self.ask, args=(kept,), daemon=True) for kept in (True, False)]
+        for each in self.threads: each.start()
+
+    def ask(self, kept):
+        body = json.dumps({"model": MODEL, "stream": True, "max_tokens": 20,
+                           "messages": [{"role": "user", "content": "one two three four five"}]})
+        headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        line = None
+        while not self.over.is_set():
+            began = time.time()
+            try:
+                line = line or http.client.HTTPConnection("127.0.0.1", PORT, timeout=30)
+                line.request("POST", "/v1/chat/completions", body, headers)
+                answer = line.getresponse(); text = answer.read()
+                result = "whole" if answer.status == 200 and text.endswith(b"data: [DONE]\n\n") and b"error" not in text else f"status {answer.status}, cut or with an error"
+            except (OSError, http.client.HTTPException) as error:
+                result, line = f"no answer, {type(error).__name__}", None
+            if not kept and line: line.close(); line = None
+            ended = time.time()
+            self.chats.append((began, ended, result))
+            self.file.write(f"{began:.3f} {ended:.3f} {'kept' if kept else 'new'} {result}\n"); self.file.flush()
+            self.over.wait(max(0, 1 - (ended - began)))
+
+    def between(self, start, end):
+        some = [chat for chat in list(self.chats) if chat[1] >= start and chat[0] <= end]
+        bad = [chat for chat in some if chat[2] != "whole"]
+        slowest = max((b - a for a, b, _ in some), default=0)
+        return f"{len(some)} chats, {len(some) - len(bad)} whole answers, {len(bad)} errors, slowest {slowest:.2f} s", len(bad), len(some)
+
+    def stop(self):
+        self.over.set()
+        for each in self.threads: each.join(35)
+
+
+def set_docker(mib):
+    settings = json.loads(DOCKER.read_text()); old = settings["MemoryMiB"]
+    settings["MemoryMiB"] = mib; DOCKER.write_text(json.dumps(settings, indent=2) + "\n")
+    return old
+
+
+def wait_for_rollout(tip, image, prefix, begins):
+    """Prints each step of the rollout with the time that Kubernetes or Argo CD wrote down, and returns when the old gateways are gone."""
+    until, asked = time.time() + FOR_ROLLOUT, time.time()
+    while time.time() < until:
+        if prefix and time.time() > asked + GITHUB_EVERY:
+            asked = time.time()
+            if deployed()[0] != tip: return None
+        app = kube("get", "application", "platform", "-o", "json", namespace="argocd", check=False) or {}
+        status = app.get("status", {}); operation = status.get("operationState", {})
+        if operation.get("syncResult", {}).get("revision") == tip:
+            step(f"{prefix}Argo CD starts to roll it out", max(begins, parse(operation["startedAt"])), "Argo CD")
+        if subprocess.run(("docker", "exec", f"{CLUSTER}-control-plane", "crictl", "inspecti", image), env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            step(f"{prefix}the image is on the node", time.time(), "seen by the script")
+        pods = kube("get", "pods", "--selector=app.kubernetes.io/name=gateway", "-o", "json", check=False) or {"items": []}
+        new = [pod for pod in pods["items"] if any(c["image"] == image for c in pod["spec"]["containers"])]
+        ready = [parse(c["lastTransitionTime"]) for pod in new for c in pod["status"].get("conditions", []) if c["type"] == "Ready" and c["status"] == "True"]
+        if ready: step(f"{prefix}the first new gateway is ready", min(ready), "Kubernetes")
+        health = status.get("sync", {}).get("status"), status.get("health", {}).get("status"), status.get("sync", {}).get("revision")
+        if len(new) == len(pods["items"]) == len(ready) == 2 and health == ("Synced", "Healthy", tip):
+            step(f"{prefix}both gateways are new and ready, and the old ones are gone", time.time(), "seen by the script")
+            return pods["items"]
+        time.sleep(2)
+    raise Stop(f"the rollout did not end within {FOR_ROLLOUT // 60} minutes: {json.dumps(status)[:1500]}")
+
+
+def wait_for_github(merge):
+    """Prints what GitHub Actions does with the merge, and returns when the branch deploy names it or a later commit."""
+    until, seen, tip = time.time() + FOR_GITHUB, set(), None
+    while time.time() < until:
+        runs = [r for r in github(f"actions/runs?head_sha={merge}&per_page=50")["workflow_runs"] if r["event"] in ("push", "workflow_run")]
+        for each in runs:
+            if each["event"] == "push" and each["status"] == "completed" and each["name"] not in seen:
+                seen.add(each["name"])
+                if each["conclusion"] != "success":
+                    raise Stop(f"{each['name']} on the merge ended with {each['conclusion']}, so nothing is deployed: {each['html_url']}")
+                step(f"the workflow {each['name']} has passed", parse(each["updated_at"]), "GitHub")
+        now = deployed()
+        if now[0] != tip:
+            tip = now[0]
+            order = "identical" if now[3] == merge else github(f"compare/{merge}...{now[3]}")["status"]
+            if order in ("identical", "ahead"):
+                saved = github(f"actions/artifacts?name=gateway-{now[3]}")["artifacts"]
+                for job in github(f"actions/runs/{saved[0]['workflow_run']['id']}/jobs")["jobs"] if saved else []:
+                    if "publish the image" in job["name"] and job["conclusion"] == "success":
+                        step("the image is built, scanned and published", parse(job["completed_at"]), "GitHub")
+                step(f"the branch deploy names {now[3][:7]}", now[1], "GitHub")
+                return now
+            say(f"the branch deploy names {now[3][:7]}, from before the merge")
+        time.sleep(GITHUB_EVERY)
+    raise Stop(f"the branch deploy did not name the merge within {FOR_GITHUB // 60} minutes")
+
+
+def main(state):
+    head("The way of one merge to a running cluster")
+    print(f"{subprocess.run(('sysctl', '-n', 'machdep.cpu.brand_string'), stdout=subprocess.PIPE, text=True).stdout.strip()}, macOS {subprocess.run(('sw_vers', '-productVersion'), stdout=subprocess.PIPE, text=True).stdout.strip()}. The model is a fake one, on this Mac")
+    base = github("commits/main")["sha"]
+    tip, _, image, commit, digest = deployed()
+    print(f"main is at {base[:7]}, and deploy names {commit[:7]}", flush=True)
+    run("git", "worktree", "add", "--detach", str(START), commit, cwd=CHECKOUT); state["tree"] = True
+    run("uv", "sync", "--locked", log="start.txt")
+    if subprocess.run(("docker", "info"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        state["docker"] = set_docker(4096); run("docker", "desktop", "start", "--timeout", "120", log="start.txt")
+    if run("docker", "ps", "--quiet").strip(): raise Stop("a container runs already, so this run does not start")
+    start_model()
+
+    head("$ scripts/cluster.sh start")
+    state["cluster"] = True
+    run("scripts/cluster.sh", "start", log="start.txt")
+    say(f"the platform runs, built from a checkout of {commit[:7]}")
+    keys = ("exec", "deployment/gateway", "--container=gateway", "--", "python", "-m", "local_llm_platform.keys")
+    key = kube(*keys, "create", "steady").strip()
+    kube(*keys, "limit", "steady", "--requests-per-minute", "1000", "--tokens-per-day", "9000000")
+    traffic = state["traffic"] = Traffic(key)
+    say("two clients send a chat a second each, from now to the end")
+
+    head("$ scripts/cluster.sh follow")
+    began = time.time()
+    follow = subprocess.Popen(("scripts/cluster.sh", "follow"), cwd=START, env=ENV, stdin=subprocess.DEVNULL, stdout=open(OUT / "follow.txt", "w"), stderr=subprocess.STDOUT)
+    processes.append(follow)
+    while "Argo CD follows the branch deploy" not in (OUT / "follow.txt").read_text():
+        if follow.poll() is not None: raise Stop(f"follow ended: {(OUT / 'follow.txt').read_text()[-1500:]}")
+        time.sleep(1)
+    say("Argo CD follows the real branch deploy")
+    while not wait_for_rollout(tip, image, "before the merge: ", began) or deployed()[0] != tip:
+        tip, _, image, commit, digest = deployed(); table.clear()
+        say(f"the branch deploy moved to {commit[:7]} before the merge")
+    table.clear(); say(f"deploy names {commit[:7]}, and both gateways run it")
+
+    skew = time.time() - parsedate_to_datetime(re.search(r"(?im)^date: (.*?)\r?$", subprocess.run(("gh", "api", "--include", "rate_limit"), stdout=subprocess.PIPE, text=True).stdout)[1]).timestamp()
+    print(f"this Mac's clock is {skew:+.0f} s from GitHub's", flush=True)
+    head("READY FOR THE MERGE")
+    until = time.time() + FOR_MERGE
+    while (merge := github("commits/main"))["sha"] == base:
+        if time.time() > until: raise Stop(f"nothing was merged within {FOR_MERGE // 60} minutes")
+        time.sleep(GITHUB_EVERY)
+    lines = merge["commit"]["message"].splitlines(); merged = parse(merge["commit"]["committer"]["date"])
+    step(f"merged to main as {merge['sha'][:7]}: {lines[0]}{'. ' + lines[2] if len(lines) > 2 else ''}", merged, "GitHub")
+
+    tip, at, image, commit, digest = wait_for_github(merge["sha"])
+    pods = wait_for_rollout(tip, image, "", at)
+    running = {c["image"].split("@")[-1] for pod in pods for c in pod["spec"]["containers"]}
+    (OUT / "gateways.json").write_text(json.dumps([{"name": p["metadata"]["name"], "image": c["image"], "imageID": c["imageID"], "ready": c["ready"], "restarts": c["restartCount"]} for p in pods for c in p["status"]["containerStatuses"]], indent=1))
+    done = time.time()
+    time.sleep(AFTERWARDS)
+
+    head("From the merge to the running cluster")
+    for name, when, source in sorted(table, key=lambda row: row[1]):
+        print(f"{clock(when)}  {int(when - merged) // 60:3d} min {int(when - merged) % 60:02d} s  {name} ({source})")
+    print(f"\nboth gateways run commit {commit[:7]}, image {', '.join(sorted(running))[:26]}..., the one that deploy names: {'yes' if running == {digest} else 'NO'}")
+    for name, a, b in (("from the merge to the end", merged, time.time()), ("while the gateways were replaced", at, done), ("in the whole run", 0, time.time())):
+        text, bad, count = traffic.between(a, b); print(f"{name}: {text}")
+    if bad or not count: raise Stop("some chats had no whole answer")
+    if running != {digest}: raise Stop("the gateways run another image than deploy names")
+
+
+def scenes():
+    """Extra scenes for the demo video. They come after the result, and a scene that fails does not change it."""
+    for name, command, limit in (("quota", ("script", "-q", "-r", str(OUT / "quota.rec"), "bash", "-c", f"stty cols 110 rows 24; exec bash {HERE}/quota.sh"), 120),
+                                 ("browser", ("bash", str(HERE / "browser.sh")), 240)):
+        try: run(*command, log=f"{name}.txt", timeout=limit)
+        except Exception as error: say(f"the scene {name} was left out: {str(error)[:300]}")
+
+
+def clean(state):
+    signal.alarm(0)
+    for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(name, signal.SIG_IGN)
+    head("$ scripts/cluster.sh remove")
+    if "traffic" in state: state["traffic"].stop()
+    left = []
+    def attempt(what, act):
+        try: act()
+        except Exception as error: left.append(f"{what}: {str(error)[:300]}")
+    if "cluster" in state: attempt("the cluster or its deploy key", lambda: run("scripts/cluster.sh", "remove", log="remove.txt"))
+    for each in processes:
+        each.terminate()
+        try: each.wait(20)
+        except subprocess.TimeoutExpired: each.kill()
+    if "docker" in state:
+        if run("docker", "ps", "--quiet", check=False, cwd="/").strip(): left.append("a container runs, so Docker is left on")
+        else: attempt("Docker", lambda: run("docker", "desktop", "stop", "--timeout", "60", log="remove.txt"))
+        attempt("Docker's memory setting", lambda: set_docker(state["docker"]))
+    if "tree" in state: attempt("the checkout", lambda: run("git", "worktree", "remove", "--force", str(START), cwd=CHECKOUT))
+    attempt("the deploy keys", lambda: left.extend(f"deploy key {k['title']}" for k in github("keys") if CLUSTER in k["title"]))
+    shutil.rmtree(WORK, ignore_errors=True)
+    say(f"left behind: {'; '.join(left) or 'nothing. The cluster, its deploy key, the fake model and the checkout are gone'}")
+    return bool(left)
+
+
+def stop(number, _): raise Stop("the time limit for the whole run" if number == signal.SIGALRM else f"signal {number}")
+
+
+for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM): signal.signal(name, stop)
+signal.alarm(WHOLE_RUN)
+state, code = {}, 0
+try:
+    main(state)
+    print("\nthe run passed", flush=True)
+    if (HERE / "quota.sh").exists() and "NO_SCENES" not in os.environ: say("extra scenes for the video, in recordings of their own"); scenes()
+except (Exception, KeyboardInterrupt) as error:
+    code = 1; say(f"STOPPED: {error if isinstance(error, Stop) else repr(error)}")
+finally:
+    code = max(code, int(clean(state)))
+print("\nall done" if not code else "\nthe run did NOT pass", flush=True)
+sys.exit(code)

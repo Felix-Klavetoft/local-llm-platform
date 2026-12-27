@@ -1,0 +1,53 @@
+head of this pull request: ed0478d09702b49cc4b26fce92e6648c0656ad30, which adds only the two video files to main
+command: bash record2.sh <checkout>, script: grafana.py.txt. Run on 2026-12-27 on b4626fa. The model is made up.
+
+^D
+[1mThe way of one merge to a running cluster[0m
+Apple M5 Pro, macOS 27.2.1. The model is a fake one, on this Mac
+main is at 636dd52, and deploy names b4626fa
+
+[1m$ scripts/cluster.sh start[0m
+15:26:38  the platform runs, built from a checkout of b4626fa
+15:26:39  two clients send a chat a second each, from now to the end
+
+[1m$ scripts/cluster.sh follow[0m
+15:27:12  Argo CD follows the real branch deploy
+15:27:21  before the merge: Argo CD starts to roll it out
+15:28:00  before the merge: the image is on the node
+15:28:18  before the merge: the first new gateway is ready
+15:28:28  before the merge: both gateways are new and ready, and the old ones are gone
+15:28:29  deploy names b4626fa, and both gateways run it
+15:28:29  two minutes of chats, so that the dashboard has something to show
+
+[1mGrafana in a cluster that also runs Argo CD[0m
+  before: grafana-789c97bf4-jl75z ready=True restarts=0 last={}
+  memory.peak 402653184 of 402653184, max 197, oom 0, oom_kill 0, oom_group_kill 0, sock_throttled 0, nr_throttled 49, throttled_usec 2424562
+  node: MemTotal: 4009396 kB MemAvailable: 1936708 kB SwapFree: 1045480 kB some avg10=0.00 avg60=0.00 avg300=0.03 total=606953 full avg10=0.00 avg60=0.00 avg300=0.03 total=605433 some avg10=0.00 avg60=0.03 avg300=0.15 total=2063099 full avg10=0.00 avg60=0.00 avg300=0.00 total=0 
+15:30:29  every pod is ready, with no restarts
+the first panel after 1.7 s, 1 failed requests ['http://127.0.0.1:18300/public/build/img/icons/unicons/sync.svg net::ERR_ABORTED']
+the first panel after 2.8 s, 1 failed requests ['rafana.app/v2/namespaces/default/dashboards/default-home-dashboard/dto net::ERR_ABORTED']
+filmed
+
+  after: grafana-789c97bf4-jl75z ready=True restarts=0 last={}
+  memory.peak 402653184 of 402653184, max 517, oom 0, oom_kill 0, oom_group_kill 0, sock_throttled 42, nr_throttled 207, throttled_usec 12263655
+  node: MemTotal: 4009396 kB MemAvailable: 1851920 kB SwapFree: 1045492 kB some avg10=6.21 avg60=2.60 avg300=0.67 total=2663992 full avg10=6.15 avg60=2.58 avg300=0.67 total=2657900 some avg10=18.34 avg60=7.43 avg300=1.95 total=7760675 full avg10=0.00 avg60=0.00 avg300=0.00 total=0 
+   Failed      pod/gateway-6b6d44f8d5-ht9pq              Error: ErrImagePull
+3m15s       Warning   Failed      pod/gateway-6b6d44f8d5-ht9pq              Error: ImagePullBackOff
+2m46s       Warning   Unhealthy   pod/gateway-6b6d44f8d5-ht9pq              Startup probe failed: Get "http://10.244.0.15:8000/readyz": dial tcp 10.244.0.15:8000: connect: connection refused
+4m35s       Warning   Unhealthy   pod/grafana-789c97bf4-jl75z               Readiness probe failed: Get "http://10.244.0.7:3000/api/health": dial tcp 10.244.0.7:3000: connect: connection refused
+4m37s       Warning   Unhealthy   pod/postgres-0                            Readiness probe failed: 127.0.0.1:5432 - no response
+4m41s       Warning   Unhealthy   pod/prometheus-84cdc9854-h8cgh            Readiness probe failed: Get "http://10.244.0.9:9090/-/ready": dial tcp 10.244.0.9:9090: connect: connection refused
+3m24s       Warning   Failed      pod/release-controller-665849bc9c-hcrfv   Failed to pull image "ghcr.io/felix-klavetoft/local-llm-platform/gateway:b4626fae657b6a141b61705ce720fae9299608bc@sha256:fd4cb104697c25bcea3376b2e643ca7cdc8d2d53ad902362ed4fef69c6970f10": failed to pull and unpack image "ghcr.io/felix-klavetoft/local-llm-platform/gateway@sha256:fd4cb104697c25bcea3376b2e643ca7cdc8d2d53ad902362ed4fef69c6970f10": failed to resolve reference "ghcr.io/felix-klavetoft/local-llm-platform/gateway@sha256:fd4cb104697c25bcea3376b2e643ca7cdc8d2d53ad902362ed4fef69c6970f10": failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Afelix-klavetoft%2Flocal-llm-platform%2Fgateway%3Apull&service=ghcr.io: 401 Unauthorized
+3m24s       Warning   Failed      pod/release-controller-665849bc9c-hcrfv   Error: ErrImagePull
+3m9s        Warning   Failed      pod/release-controller-665849bc9c-hcrfv   Error: ImagePullBackOff
+2m57s       Warning   Unhealthy   pod/release-controller-665849bc9c-hcrfv   Readiness probe failed: Get "http://10.244.0.16:9102/metrics": dial tcp 10.244.0.16:9102: connect: connection refused
+4m39s       Warning   BackOff     pod/release-controller-6f5cf9ff85-qnb57   Back-off restarting failed container prepare in pod release-controller-6f5cf9ff85-qnb57_local-llm-platform(01cbdaa5-7926-493f-8e58-fdb1ddcadb22)
+4m24s       Warning   Unhealthy   pod/release-controller-6f5cf9ff85-qnb57   Readiness probe failed: Get "http://10.244.0.8:9102/metrics": dial tcp 10.244.0.8:9102: connect: connection refused
+
+
+the run passed
+
+[1m$ scripts/cluster.sh remove[0m
+15:31:15  left behind: nothing. The cluster, its deploy key, the fake model and the checkout are gone
+
+all done

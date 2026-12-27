@@ -1,0 +1,5 @@
+head of this pull request when published: 0a0099e2801c0f2838db1b5896339364a0528733. The run was made before it.
+command: python3 count.py chats.txt
+
+merge to both gateways ready: 3872 chats, 3872 whole, slowest 0.05 s
+deploy changed to both gateways ready: 178 chats, 178 whole, slowest 0.04 s

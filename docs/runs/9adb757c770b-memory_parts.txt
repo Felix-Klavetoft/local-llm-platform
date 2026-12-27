@@ -1,0 +1,8 @@
+commit 9adb757c770b8586bdcb8936aa639587d8559f5f
+command: PYTHONPATH=. uv run --locked python memory_parts.py memory-0c571c
+after the start: measured as in check_cluster.sh 2039 MiB = anon 1138, active_file 679, shmem 27, kernel 148 | left out: inactive_file 1633
+after Linux was asked to give back 900 MiB: measured as in check_cluster.sh 2129 MiB = anon 1137, active_file 792, shmem 28, kernel 125 | left out: inactive_file 770
+20 seconds later: measured as in check_cluster.sh 2140 MiB = anon 1141, active_file 795, shmem 28, kernel 125 | left out: inactive_file 771
+stopped for lack of memory: 0
+ready gateways: 2
+The images were copied with docker-wrapper.sh.txt here too.

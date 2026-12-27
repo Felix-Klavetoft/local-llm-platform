@@ -1,0 +1,331 @@
+# Extract from a one-off run, to read and not to run: browse.py, which opens the pages in a browser, is not published. It can also change Docker Desktop's memory limit.
+"""Paste the README's own code blocks into two zsh terminals, as a person would, and time each one.
+
+usage: walk.py install|run|cleanup <clone> <home> <out folder>
+"""
+import json, os, pty, re, select, signal, subprocess, sys, threading, time
+from pathlib import Path
+
+phase, clone, home, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+tools = Path(__file__).resolve().parent
+real_home = Path.home()
+settings = real_home / "Library/Group Containers/group.com.docker/settings-store.json"
+PATH = f"/opt/homebrew/bin:{real_home}/.docker/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+QUIET_LIMIT = 1024
+log = (out / f"walk-{phase}.txt").open("w")
+began = time.monotonic()
+LONGEST = 1800
+MODEL = "^[^ ]*python[^ ]* [^ ]*trials/vllm/.venv/bin/vllm serve"
+SUPERVISOR = "^[^ ]*python[^ ]* -m local_llm_platform.model_side"
+docker_before = out / "docker-before"
+stopped = threading.Event()
+
+SECRETS = (re.compile(r"\b[0-9a-f]{64}\b"), re.compile(r"llmp-[0-9a-f]{16}-[A-Za-z0-9_-]{43}"))
+ANSI = re.compile(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[=>()][0-9A-B]?|\x08|\x07")
+
+
+def say(text):
+    for each in SECRETS:
+        text = each.sub("<secret>", text)
+    log.write(text + "\n")
+    log.flush()
+
+
+def step(name):
+    say(f"\n===== {name}")
+
+
+def capture(*command, env=None):
+    return subprocess.run(command, capture_output=True, text=True, env=env).stdout.strip()
+
+
+def swap_used():
+    return float(re.search(r"used = ([\d.]+)M", capture("sysctl", "-n", "vm.swapusage"))[1])
+
+
+def swapouts():
+    pages = int(re.search(r"Swapouts:\s+(\d+)", capture("vm_stat"))[1])
+    return pages * int(capture("sysctl", "-n", "hw.pagesize")) / 1048576
+
+
+def power():
+    return " ".join(capture("pmset", "-g", "batt").split()[3:5]).strip("'")
+
+
+def on_charger():
+    return "'AC Power'" in capture("pmset", "-g", "batt")
+
+
+def blocks():
+    text = (clone / "README.md").read_text()
+    found = {}
+    for part in re.split(r"^### (?=\d+\. )", text, flags=re.M)[1:]:
+        part = re.split(r"^## ", part, flags=re.M)[0]
+        title = part.splitlines()[0]
+        found[int(title.split(".")[0])] = (title, re.findall(r"^```\n(.*?)\n```$", part, flags=re.M | re.S))
+    return found
+
+
+class Terminal:
+    def __init__(self, name):
+        self.name, self.seen, self.closed = name, "", False
+        env = {"HOME": str(home), "USER": os.environ["USER"], "TERM": "xterm-256color", "LANG": "en_US.UTF-8", "PATH": PATH, "SHELL": "/bin/zsh"}
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(clone)
+            os.execve("/bin/zsh", ["/bin/zsh", "-i"], env)
+        import fcntl, struct, termios
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 220, 0, 0))
+        self.lock = threading.Lock()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+        self.wait(r"@@READY", 20)
+
+    def read(self):
+        while not self.closed:
+            if not select.select([self.fd], [], [], 0.2)[0]:
+                continue
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:
+                return
+            if not data:
+                return
+            with self.lock:
+                self.seen += data.decode(errors="replace")
+
+    def text(self, start=0):
+        with self.lock:
+            return self.seen[start:]
+
+    def wait(self, pattern, seconds, start=0):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if stopped.is_set():
+                raise RuntimeError("the guard stopped the walk")
+            found = re.search(pattern, self.text(start))
+            if found:
+                return found
+            time.sleep(0.05)
+        raise TimeoutError(f"{self.name}: {pattern!r} did not come in {seconds} s:\n" + self.clean(self.text(start))[-3000:])
+
+    @staticmethod
+    def clean(text):
+        lines = []
+        for line in ANSI.sub("", text).replace("\r\n", "\n").split("\n"):
+            line = [part for part in line.split("\r") if part.strip()][-1:] or [""]
+            lines.append(line[0].rstrip())
+        return "\n".join(lines).strip("\n")
+
+    def paste(self, block):
+        start = len(self.text())
+        os.write(self.fd, b"\x1b[200~" + block.encode() + b"\x1b[201~")
+        time.sleep(0.3)
+        os.write(self.fd, b"\r")
+        return start
+
+    def run(self, block, seconds, until=r"@@END (\d+)", hide_output=False):
+        say(f"--- {self.name}, pasted:\n{block}")
+        clock = time.monotonic()
+        start = self.paste(block)
+        found = self.wait(until, seconds, start)
+        took = time.monotonic() - clock
+        text = self.text(start)
+        shown = self.clean(text.split("@@BEGIN", 1)[-1])
+        shown = re.sub(r"@@END \d+[^\n]*\n?|@@READY", "", shown).strip("\n")
+        status = f"exit {found[1]}" if found.lastindex else f"running, saw {found[0]!r}"
+        say(f"--- output ({took:.1f} s, {status}):\n{shown}")
+        return shown
+
+    def interrupt(self, seconds):
+        start = len(self.text())
+        clock = time.monotonic()
+        os.write(self.fd, b"\x03")
+        found = self.wait(r"@@END (\d+)", seconds, start)
+        say(f"--- {self.name}, Ctrl-C ({time.monotonic() - clock:.1f} s, exit {found[1]}):\n" + re.sub(r"@@END \d+[^\n]*\n?", "", self.clean(self.text(start))).strip("\n"))
+
+    def close(self):
+        try:
+            os.write(self.fd, b"\x03")
+            time.sleep(1)
+            os.killpg(self.pid, signal.SIGHUP)
+        except OSError:
+            pass
+        self.closed = True
+        self.reader.join(5)
+
+
+def header():
+    say(f"commit {capture('git', '-C', str(clone), 'rev-parse', 'HEAD')}, {len(capture('git', '-C', str(clone), 'status', '--porcelain').splitlines())} changed files")
+    say(f"command: python3 walk.py {phase} <fresh clone> <empty home folder> <out>")
+    say("script: walk.py. It pastes each code block of README.md into zsh. The shells have a home folder of their own that was empty before 'install', so uv, Hugging Face and the cluster's login start from nothing. .docker in it is a link to the real one.")
+    say(f"{capture('sysctl', '-n', 'machdep.cpu.brand_string')}, {int(capture('sysctl', '-n', 'hw.memsize')) // 2**30} GB, macOS {capture('sw_vers', '-productVersion')}, {capture('uv', '--version')}, {capture('kind', 'version')}, helm {capture('helm', 'version', '--short')}, {capture('kubectl', 'version', '--client').splitlines()[0]}")
+    say(f"power: {power()}, swap used: {swap_used():.0f} MiB, {time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+
+
+def prepare_home():
+    home.mkdir(exist_ok=True)
+    (home / ".zshrc").write_text(
+        "unsetopt prompt_cr prompt_sp\nPROMPT='%1~ %# '\n"
+        "preexec() { print -r -- '@@BEGIN' }\n"
+        "precmd() { print -r -- \"@@END $?\"; print -r -- '@@READY' }\n")
+    if not (home / ".docker").exists():
+        (home / ".docker").symlink_to(real_home / ".docker")
+
+
+def set_docker(mib):
+    subprocess.run(["docker", "desktop", "stop", "--timeout", "60"], capture_output=True)
+    data = json.loads(settings.read_text())
+    data["MemoryMiB"] = mib
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def guard(swap, pages):
+    while not stopped.wait(3):
+        grown = max(swap_used() - swap, swapouts() - pages)
+        if time.monotonic() - began > LONGEST:
+            why = f"it has run for {LONGEST} s"
+        elif not on_charger():
+            why = "the Mac is no longer on AC Power"
+        elif grown > QUIET_LIMIT:
+            why = f"swap grew by {grown:.0f} MiB"
+        else:
+            continue
+        say(f"GUARD: {why}, so the walk stops")
+        stopped.set()
+
+
+def browse(what, url, key, picture):
+    shell = next((real_home / "Library/Caches/ms-playwright").glob("chromium_headless_shell-*/*/chrome-headless-shell"))
+    clock = time.monotonic()
+    done = subprocess.run(["uv", "run", "--no-project", "--with", "playwright", "python", str(tools / "browse.py"), what, url, str(shell), str(out / picture)], input=key, capture_output=True, text=True, timeout=150)
+    say(f"--- browser, {what} at {url} ({time.monotonic() - clock:.1f} s, exit {done.returncode}):\n{done.stdout.strip()}{done.stderr.strip()[-1500:]}")
+
+
+def install():
+    title, code = blocks()[1]
+    first = Terminal("terminal 1")
+    step(title)
+    first.run(code[0], 3000)
+    say(capture("du", "-sh", str(clone / "trials/vllm/.venv"), str(home / ".cache/huggingface/hub"), str(home / ".cache/uv"), str(home / ".local/share/uv")))
+    first.close()
+
+
+def run():
+    steps = blocks()
+    if not on_charger():
+        sys.exit("the Mac is not on AC Power, so nothing was started")
+    before = json.loads(settings.read_text())["MemoryMiB"]
+    if subprocess.run(["docker", "info"], capture_output=True).returncode == 0:
+        sys.exit("Docker runs already, so it is left alone")
+    docker_before.write_text(str(before))
+    first = second = None
+    try:
+        step("Before the walk: Docker Desktop with 4 GB")
+        set_docker(4096)
+        started = subprocess.run(["docker", "desktop", "start", "--timeout", "180"], capture_output=True, text=True)
+        say(f"Docker's memory was {before} MiB in its settings file and is now 4096. {started.stdout.strip()} {started.stderr.strip()}")
+        say("images that Docker has before the walk:\n" + capture("docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}} {{.Size}}"))
+        if "local-llm-platform" in capture("kind", "get", "clusters").split():
+            sys.exit("the cluster local-llm-platform exists already, so nothing was started")
+        title, code = steps[2]
+        step(title)
+        first = Terminal("terminal 1")
+        text = first.run(code[0], 300, until=r"no orders[^\n]*\n")
+        keys = re.search(r"^export RELAY_KEY=[0-9a-f]{64} SUPERVISOR_KEY=[0-9a-f]{64}$", text, re.M)[0]
+
+        title, code = steps[3]
+        step(title)
+        second = Terminal("terminal 2")
+        second.run(keys, 10)
+        second.run(code[0], 900)
+        say("--- terminal 1 meanwhile:\n" + first.clean(first.text()).split("SUPERVISOR_KEY=")[-1].split("\n", 1)[-1])
+
+        title, code = steps[4]
+        step(title)
+        second.run(code[0], 60)
+
+        title, code = steps[5]
+        step(title)
+        second.run(code[0], 120)
+        start = len(second.text())
+        second.run('echo "$PAYROLL_KEY"', 10)
+        key = SECRETS[1].search(second.text(start))[0]
+        browse("chat", "http://127.0.0.1:8080", key, "chat.png")
+
+        title, code = steps[6]
+        step(title)
+        second.run(code[0], 240)
+
+        title, code = steps[7]
+        step(title)
+        second.run(code[0], 60)
+
+        title, code = steps[8]
+        step(title)
+        second.run(code[0], 30, until=r"Forwarding from[^\n]*\n")
+        browse("dashboard", "http://127.0.0.1:3000", key, "dashboard.png")
+        second.interrupt(20)
+
+        title, code = steps[9]
+        step(title)
+        second.run(code[0], 1200)
+        for line in code[1].splitlines():
+            mark = len(first.text())
+            second.run(line, 1200)
+            say("--- terminal 1 meanwhile:\n" + first.clean(first.text(mark)))
+
+        title, code = steps[10]
+        step(title)
+        second.run(code[0], 120)
+        first.interrupt(60)
+    except BaseException as error:
+        say(f"STOPPED: {type(error).__name__}: {error}")
+    finally:
+        stopped.set()
+        for each in (second, first):
+            if each:
+                each.close()
+
+
+def quietly(*command, seconds=120, **more):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=seconds, **more).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return f"{command[0]} did not end in {seconds} s"
+
+
+def cleanup():
+    env = {**os.environ, "HOME": str(home), "PATH": PATH}
+    quietly("pkill", "-INT", "-if", SUPERVISOR)
+    if docker_before.exists():
+        time.sleep(3)
+        say("stray clusters: " + (quietly("kind", "get", "clusters") or "none"))
+        mine = (home / ".local/state/local-llm-platform/clusters").exists()
+        if mine and "local-llm-platform" in quietly("kind", "get", "clusters").split():
+            say(quietly("scripts/cluster.sh", "remove", cwd=clone, env=env))
+        quietly("docker", "desktop", "stop", "--timeout", "60")
+        data = json.loads(settings.read_text())
+        data["MemoryMiB"] = int(docker_before.read_text())
+        settings.write_text(json.dumps(data, indent=2) + "\n")
+        docker_before.unlink()
+    if quietly("pgrep", "-if", MODEL):
+        quietly("pkill", "-KILL", "-if", MODEL)
+    say(f"Docker's memory in its settings file: {json.loads(settings.read_text())['MemoryMiB']} MiB. Docker runs: {subprocess.run(['docker', 'info'], capture_output=True).returncode == 0}")
+    say(f"vLLM and supervisor processes left: {quietly('pgrep', '-if', MODEL + '|' + SUPERVISOR) or 'none'}")
+
+
+def terminate(*_):
+    stopped.set()
+
+
+signal.signal(signal.SIGTERM, terminate)
+prepare_home()
+header()
+if phase != "cleanup":
+    threading.Thread(target=guard, args=(swap_used(), swapouts()), daemon=True).start()
+{"install": install, "run": run, "cleanup": cleanup}[phase]()
+say(f"power: {power()}, swap used: {swap_used():.0f} MiB, this phase: {time.monotonic() - began:.0f} s")
+stopped.set()
+log.flush()
+os._exit(0)

@@ -1,0 +1,167 @@
+# Extract from a one-off run, to read and not to run: users.py, which asks the questions, is not published. It can also change Docker Desktop's memory limit.
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+python=$PWD/.venv/bin/python
+export CLUSTER_NAME=llp-release-run CLUSTER_PORT=18290
+relay_port=18210
+orders=http://127.0.0.1:18291
+gateway=http://127.0.0.1:18290
+first=qwen3-4b-2507-4bit-1
+second=qwen3-4b-2507-4bit-2
+RELAY_KEY=$(openssl rand -hex 32)
+SUPERVISOR_KEY=$(openssl rand -hex 32)
+export RELAY_KEY SUPERVISOR_KEY
+kubeconfig=$HOME/.local/state/local-llm-platform/clusters/$CLUSTER_NAME.kubeconfig
+docker_settings="$HOME/Library/Group Containers/group.com.docker/settings-store.json"
+work=$(mktemp -d)
+supervisor='' sampler='' counter='' users='' guard='' old_limit='' has_cluster=''
+misses=0
+began=$SECONDS
+
+now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+say() { printf '%4ds  %s\n' $((SECONDS - began)) "$*"; }
+miss() { misses=$((misses + 1)); say "MISS $*"; }
+fail() { say "FAIL $*"; tail -n 20 "$work"/*.log; exit 1; }
+
+containers() { docker ps --all --format '{{.ID}} {{.Names}} {{.State}}' | sort; docker volume ls --format '{{.Name}}' | sort; }
+restart_docker_with() {
+	local new
+	docker desktop stop --timeout 60 >/dev/null
+	new=$(jq --argjson mib "$1" '.MemoryMiB = $mib' "$docker_settings")
+	printf '%s\n' "$new" >"$docker_settings"
+	docker desktop start --timeout 120 >/dev/null
+}
+docker_memory() { echo "$(jq .MemoryMiB "$docker_settings") MiB in its settings, $(($(docker info --format '{{.MemTotal}}') / 1048576)) MiB in its Linux"; }
+limit_docker() {
+	docker info >/dev/null 2>&1 || fail "Docker does not run"
+	[ -z "$(docker ps --quiet)" ] || fail "a container is running, so Docker is not restarted"
+	say "Docker's memory before: $(docker_memory)"
+	local before
+	before=$(containers)
+	old_limit=$(jq .MemoryMiB "$docker_settings")
+	restart_docker_with 4096
+	[ "$(containers)" = "$before" ] || fail "Docker has other containers or volumes after the restart"
+	say "Docker's memory for the run: $(docker_memory). It has the same containers and volumes as before"
+}
+restore_docker() {
+	[ -n "$old_limit" ] || return 0
+	if [ -n "$(docker ps --quiet)" ]; then
+		say "MISS a container is running, so Docker keeps 4096 MiB and not $old_limit"
+	else
+		restart_docker_with "$old_limit" || true
+		say "Docker's memory after: $(docker_memory)"
+	fi
+}
+start_cluster() {
+	scripts/cluster.sh start --set gateway.modelPort="$relay_port" --set-string gateway.settings.GATEWAY_MODEL_URL="http://host.docker.internal:$relay_port" "$@"
+}
+remove_cluster() {
+	scripts/cluster.sh remove
+}
+in_cluster() { kubectl --kubeconfig "$kubeconfig" --namespace local-llm-platform "$@"; }
+sql() { in_cluster exec postgres-0 -- psql --username=postgres --no-psqlrc --quiet --tuples-only --no-align --field-separator=' ' --command "$1"; }
+ready_gateways() { in_cluster get deployment gateway -o jsonpath='{.status.readyReplicas}'; }
+make_key() {
+	in_cluster exec deployment/gateway -c gateway -- python -m local_llm_platform.keys create "$1" 2>/dev/null
+	in_cluster exec deployment/gateway -c gateway -- python -m local_llm_platform.keys limit "$1" --requests-per-minute 1000 --tokens-per-day 9000000 >/dev/null 2>&1
+}
+start_supervisor() {
+	PYTHONPATH='' "$python" -m local_llm_platform.model_side --port "$relay_port" --orders "$orders" >>"$work/supervisor.log" 2>&1 &
+	supervisor=$!
+}
+[ -z "${REHEARSAL:-}" ] || . "$REHEARSAL"
+
+power() { pmset -g batt | awk -F "'" 'NR == 1 { source = $2 } match($0, /[0-9]+%/) { print source ", " substr($0, RSTART, RLENGTH) }'; }
+stop_when_low() {
+	while [[ $(power) != Battery* ]] || [ "$(power | grep -oE '[0-9]+%' | tr -d %)" -ge 20 ]; do sleep 15; done
+	echo "FAIL the battery is under 20%, so the run stops"
+	kill -TERM $$
+}
+within() {
+	local until=$((SECONDS + $1))
+	shift
+	until "$@"; do
+		[ "$SECONDS" -lt "$until" ] || return 1
+		sleep 0.2
+	done
+}
+runs() { curl -q --noproxy '*' -sf -o /dev/null -H @<(echo "Authorization: Bearer $RELAY_KEY") "http://127.0.0.1:$relay_port/versions/$1/health"; }
+is_gone() { ! runs "$1"; }
+groups() { pgrep -P "$supervisor" | tr '\n' ' '; }
+copies_now() { pgrep -fi "^[^ ]*python[^ ]* [^ ]*trials/vllm/.venv/bin/vllm serve" | wc -l | tr -d ' ' || true; }
+has_copies() { [ "$(copies_now)" = "$1" ]; }
+members() { local g; for g in $1; do pgrep -g "$g"; done | tr '\n' ' '; }
+alive() { local p n=0; for p in $1; do [[ $(ps -o stat= -p "$p") =~ ^Z?$ ]] || n=$((n + 1)); done; echo "$n"; }
+none_alive() { [ "$(alive "$1")" = 0 ]; }
+footprint_of() {
+	local p sum=0 one text=
+	for p in $(pgrep -g "$1"); do
+		one=$(footprint --noCategories -f bytes -p "$p" 2>/dev/null | awk '/phys_footprint_peak:/ { print $2 }') || true
+		one=${one:-0}
+		sum=$((sum + one))
+		[ "$one" -lt 100000000 ] || text+=" $(awk -v b="$one" 'BEGIN { printf "%.2f", b / 1073741824 }')"
+	done
+	echo "$(awk -v b="$sum" 'BEGIN { printf "%.2f", b / 1073741824 }') GB at its highest, its largest processes:$text"
+}
+swapouts() { vm_stat | awk '/^Swapouts:/ { print $2 + 0 }'; }
+swapped_since() { echo "$((($(swapouts) - $1) * $(sysctl -n hw.pagesize) / 1048576)) MiB"; }
+sample() { while :; do echo "$(sysctl -n kern.memorystatus_vm_pressure_level) $(sysctl -n kern.memorystatus_level)"; sleep 1; done; }
+pressure() { awk '{ if ($1 > p) p = $1; if (!l || $2 < l) l = $2 } END { printf "%d samples, highest pressure level %d, lowest free memory %d%%", NR, p, l }' "$work/samples"; }
+cleanup() {
+	local status=$?
+	trap '' HUP INT TERM
+	for job in $users $guard $sampler $counter $supervisor; do kill "$job" 2>/dev/null || true; done
+	[ -z "$supervisor" ] || wait "$supervisor" 2>/dev/null || true
+	[ -z "$has_cluster" ] || remove_cluster >/dev/null 2>&1 || true
+	restore_docker || true
+	say "end, exit $status, $misses misses. Power: $(power). Copies of vLLM left: $(copies_now)"
+	rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+stage() { sql "SELECT phase, candidate_share, coalesce(result, 'going on') FROM release, release_requests"; }
+has_ended() { local now_at; sleep 2; now_at=$(stage) || return 1; [ "$now_at" = "$shown" ] || { say "the release: ${now_at:-not taken yet}"; shown=$now_at; }; [ -n "$now_at" ] && [[ $now_at != *"going on" ]]; }
+shown=x
+request='{"version":"'$second'","failed":{"most_percent":2,"most_above_others_percent":2},"first_text":{"after_seconds":1,"most_percent":5,"most_above_others_percent":5},"total":{"after_seconds":5,"most_percent":5,"most_above_others_percent":5},"chats_per_step":100,"step_seconds":30,"last_step_seconds":60,"longest_step_seconds":600,"start_seconds":180,"missing_seconds":60}'
+
+echo "commit $(git rev-parse HEAD), $(git status --porcelain | wc -l | tr -d ' ') changed files"
+echo "command: bash real_release.sh, from the repository root. It makes RELAY_KEY and SUPERVISOR_KEY itself"
+echo "$(sysctl -n machdep.cpu.brand_string), $(($(sysctl -n hw.memsize) / 1073741824)) GB, macOS $(sw_vers -productVersion). Power: $(power). Low power mode: $(pmset -g | awk '/lowpowermode/ { print $2 }'). Copies of vLLM before: $(copies_now)"
+echo "the request, with its limits written before the run: $request"
+stop_when_low & guard=$!
+limit_docker
+start_supervisor
+has_cluster=yes
+start_cluster >"$work/cluster.log" 2>&1 || fail "the cluster did not start"
+say "the cluster is ready, and $first gets all chats"
+for team in payroll support; do make_key "$team" >>"$work/keys"; done
+"$python" "$here/users.py" "$gateway" "$work/stop" "$work/rows" <"$work/keys" >"$work/users.txt" 2>&1 & users=$!
+at_traffic=$(swapouts)
+sample >"$work/samples" & sampler=$!
+sleep 5
+start_cluster --set-json "controller.requests.1=$request" >"$work/cluster2.log" 2>&1 || fail "the cluster did not take the request"
+say "the chart has the request, and four users go on chatting"
+within 1500 has_ended || miss "the release has not ended"
+copies=$(groups)
+sleep 15
+touch "$work/stop"
+wait "$users" || true
+users=''
+echo "--- the controller's log, from the pod that took the request"
+in_cluster logs deployment/release-controller -c controller | grep 'release controller'
+echo "--- the request in PostgreSQL"
+sql "SELECT number, request ->> 'version', result, reason, right_answers, ended_at - taken_at FROM release_requests"
+sql "SELECT 'baseline (bad, chats) for failed, first text and total:', baseline FROM release_requests"
+sql "SELECT 'the release now:', phase, active_version, coalesce(candidate_version, 'no candidate'), previous_version FROM release"
+echo "--- the users"
+cat "$work/users.txt"
+sql "SELECT version, status, count(*) FROM usage GROUP BY version, status ORDER BY version, status"
+echo "--- the Mac"
+say "copies of vLLM now: $(copies_now), and $second answers: $(runs "$second" && echo yes || echo no)"
+for group in $(groups); do echo "copy $group: $(footprint_of "$group")"; done
+say "memory from the first chat to here: $(pressure), written to swap: $(swapped_since "$at_traffic")"
+grep '^model side' "$work/supervisor.log"
+[ "$(sql "SELECT result FROM release_requests")" = released ] || miss "the version was not released"
+[ "$misses" = 0 ]

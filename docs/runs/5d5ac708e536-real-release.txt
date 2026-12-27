@@ -1,0 +1,52 @@
+commit 828cf1940bac68835ea01e2360e234ea8ca322ab, 0 changed files
+command: bash real_release.sh, from the repository root. It makes RELAY_KEY and SUPERVISOR_KEY itself
+Apple M5 Pro, 24 GB, macOS 27.2.1. Power: Battery Power, 35%. Low power mode: . Copies of vLLM before: 0
+the request, with its limits written before the run: {"version":"qwen3-4b-2507-4bit-2","failed":{"most_percent":2,"most_above_others_percent":2},"first_text":{"after_seconds":1,"most_percent":5,"most_above_others_percent":5},"total":{"after_seconds":5,"most_percent":5,"most_above_others_percent":5},"chats_per_step":100,"step_seconds":30,"last_step_seconds":60,"longest_step_seconds":600,"start_seconds":180,"missing_seconds":60}
+   1s  Docker's memory before: 6144 MiB in its settings, 5921 MiB in its Linux
+  13s  Docker's memory for the run: 4096 MiB in its settings, 3915 MiB in its Linux. It has the same containers and volumes as before
+ 117s  the cluster is ready, and qwen3-4b-2507-4bit-1 gets all chats
+ 129s  the chart has the request, and four users go on chatting
+ 131s  the release: steady 0 going on
+ 161s  the release: starting 0 going on
+ 186s  the release: testing 0 going on
+ 252s  the release: shifting 10 going on
+ 364s  the release: shifting 50 going on
+ 394s  the release: shifting 100 going on
+ 483s  the release: steady 0 released
+--- the controller's log, from the pod that took the request
+2026-12-26 21:46:21,141 release controller: owns the releases with number 2
+2026-12-26 21:46:21,144 release controller: request 1: qwen3-4b-2507-4bit-2
+2026-12-26 21:46:51,211 release controller: request 1: qwen3-4b-2507-4bit-2 is starting, with 0% of the chats
+2026-12-26 21:47:18,466 release controller: request 1: qwen3-4b-2507-4bit-2 is testing, with 0% of the chats
+2026-12-26 21:48:23,936 release controller: request 1: qwen3-4b-2507-4bit-2 is shifting, with 10% of the chats
+2026-12-26 21:50:14,247 release controller: request 1: qwen3-4b-2507-4bit-2 is shifting, with 50% of the chats
+2026-12-26 21:50:44,332 release controller: request 1: qwen3-4b-2507-4bit-2 is shifting, with 100% of the chats
+2026-12-26 21:52:13,752 release controller: request 1: qwen3-4b-2507-4bit-2 is released
+--- the request in PostgreSQL
+1 qwen3-4b-2507-4bit-2 released  49 00:05:52.606489
+baseline (bad, chats) for failed, first text and total: [[0, 367], [0, 367], [0, 367]]
+the release now: steady qwen3-4b-2507-4bit-2 no candidate qwen3-4b-2507-4bit-1
+--- the users
+3815 complete answers and 0 errors in 380 s
+first text, half and 95% of the answers within: 0.07 s 0.12 s
+whole answer, half and 95% within: 0.39 s 0.57 s
+
+qwen3-4b-2507-4bit-1 complete 2508
+qwen3-4b-2507-4bit-2 complete 1307
+--- the Mac
+ 498s  copies of vLLM now: 1, and qwen3-4b-2507-4bit-2 answers: yes
+copy 29844: 4.90 GB at its highest, its largest processes: 1.10 3.79
+ 498s  memory from the first chat to here: 377 samples, highest pressure level 2, lowest free memory 25%, written to swap: 112 MiB
+model side: no orders, so nothing changes: ConnectError
+model side: no orders, so nothing changes: RemoteProtocolError
+model side: orders: active version qwen3-4b-2507-4bit-1, candidate none
+model side: starting vLLM with version qwen3-4b-2507-4bit-1
+model side: version qwen3-4b-2507-4bit-1 is ready on http://127.0.0.1:18210
+model side: orders: active version qwen3-4b-2507-4bit-1, candidate qwen3-4b-2507-4bit-2
+model side: starting vLLM with version qwen3-4b-2507-4bit-2
+model side: version qwen3-4b-2507-4bit-2 is ready on http://127.0.0.1:18210
+model side: orders: active version qwen3-4b-2507-4bit-2, candidate none
+model side: version qwen3-4b-2507-4bit-1 is no longer ordered and ends its answers
+model side: version qwen3-4b-2507-4bit-1 is stopped
+ 513s  Docker's memory after: 6144 MiB in its settings, 5921 MiB in its Linux
+ 513s  end, exit 0, 0 misses. Power: Battery Power, 24%. Copies of vLLM left: 0

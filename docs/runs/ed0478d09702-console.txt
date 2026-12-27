@@ -1,0 +1,56 @@
+head of this pull request: ed0478d09702b49cc4b26fce92e6648c0656ad30, which adds only the two video files to main
+command: bash record.sh <checkout>, script: run.py.txt. Run on 2026-12-27. The cluster started from 190b248 and ended at b4626fa. The model is made up.
+
+^D
+[1mThe way of one merge to a running cluster[0m
+Apple M5 Pro, macOS 27.2.1. The model is a fake one, on this Mac
+main is at 6839d94, and deploy names 190b248
+
+[1m$ scripts/cluster.sh start[0m
+14:39:56  the platform runs, built from a checkout of 190b248
+14:39:57  two clients send a chat a second each, from now to the end
+
+[1m$ scripts/cluster.sh follow[0m
+14:40:30  Argo CD follows the real branch deploy
+14:40:38  before the merge: Argo CD starts to roll it out
+14:41:01  before the merge: the image is on the node
+14:41:11  before the merge: the first new gateway is ready
+14:41:23  before the merge: both gateways are new and ready, and the old ones are gone
+14:41:23  deploy names 190b248, and both gateways run it
+this Mac's clock is -0 s from GitHub's
+
+[1mREADY FOR THE MERGE[0m
+14:49:15  merged to main as b4626fa
+14:49:35  the branch deploy names 190b248, from before the merge
+14:54:23  the workflow verify has passed
+15:12:09  the workflow integration has passed
+15:20:04  the image is built, scanned and published
+15:20:10  the branch deploy names b4626fa
+15:20:58  Argo CD starts to roll it out
+15:21:26  the image is on the node
+15:21:29  the first new gateway is ready
+15:21:38  both gateways are new and ready, and the old ones are gone
+
+[1mFrom the merge to the running cluster[0m
+14:49:15    0 min 00 s  merged to main as b4626fa (GitHub)
+14:54:23    5 min 08 s  the workflow verify has passed (GitHub)
+15:12:09   22 min 54 s  the workflow integration has passed (GitHub)
+15:20:04   30 min 49 s  the image is built, scanned and published (GitHub)
+15:20:10   30 min 55 s  the branch deploy names b4626fa (GitHub)
+15:20:58   31 min 43 s  Argo CD starts to roll it out (Argo CD)
+15:21:26   32 min 11 s  the image is on the node (seen by the script)
+15:21:29   32 min 14 s  the first new gateway is ready (Kubernetes)
+15:21:38   32 min 23 s  both gateways are new and ready, and the old ones are gone (seen by the script)
+
+both gateways run commit b4626fa, image sha256:fd4cb104697c25bcea3..., the one that deploy names: yes
+from the merge to the end: 3932 chats, 3932 whole answers, 0 errors, slowest 0.05 s
+while the gateways were replaced: 178 chats, 178 whole answers, 0 errors, slowest 0.04 s
+in the whole run: 5044 chats, 5044 whole answers, 0 errors, slowest 0.05 s
+
+the run passed
+15:22:08  extra scenes for the video, in recordings of their own
+
+[1m$ scripts/cluster.sh remove[0m
+15:23:14  left behind: nothing. The cluster, its deploy key, the fake model and the checkout are gone
+
+all done

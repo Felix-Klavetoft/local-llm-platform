@@ -1,0 +1,225 @@
+# Extract from a one-off run, to read and not to run: chats.py.txt and per_copy.py.txt, which ask the questions and count the answers, are not published. It can also change Docker Desktop's memory limit.
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+python=$PWD/.venv/bin/python
+export CLUSTER_NAME=llp-supervisor-run CLUSTER_PORT=18190
+relay_port=18110
+orders=http://127.0.0.1:18191
+gateway=http://127.0.0.1:18190
+first=qwen3-4b-2507-4bit-1
+second=qwen3-4b-2507-4bit-2
+story="Tell story number {} about a lighthouse, in at least 300 words."
+RELAY_KEY=$(openssl rand -hex 32)
+SUPERVISOR_KEY=$(openssl rand -hex 32)
+export RELAY_KEY SUPERVISOR_KEY
+kubeconfig=$HOME/.local/state/local-llm-platform/clusters/$CLUSTER_NAME.kubeconfig
+docker_settings="$HOME/Library/Group Containers/group.com.docker/settings-store.json"
+work=$(mktemp -d)
+supervisor='' sampler='' counter='' guard='' old_limit='' has_cluster=''
+misses=0
+began=$SECONDS
+
+now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+say() { printf '%4ds  %s\n' $((SECONDS - began)) "$*"; }
+miss() { misses=$((misses + 1)); say "MISS $*"; }
+fail() { say "FAIL $*"; tail -n 20 "$work"/*.log; exit 1; }
+
+containers() { docker ps --all --format '{{.ID}} {{.Names}} {{.State}}' | sort; docker volume ls --format '{{.Name}}' | sort; }
+restart_docker_with() {
+	local new
+	docker desktop stop --timeout 60 >/dev/null
+	new=$(jq --argjson mib "$1" '.MemoryMiB = $mib' "$docker_settings")
+	printf '%s\n' "$new" >"$docker_settings"
+	docker desktop start --timeout 120 >/dev/null
+}
+docker_memory() { echo "$(jq .MemoryMiB "$docker_settings") MiB in its settings, $(($(docker info --format '{{.MemTotal}}') / 1048576)) MiB in its Linux"; }
+limit_docker() {
+	docker info >/dev/null 2>&1 || fail "Docker does not run"
+	[ -z "$(docker ps --quiet)" ] || fail "a container is running, so Docker is not restarted"
+	say "Docker's memory before: $(docker_memory)"
+	local before
+	before=$(containers)
+	old_limit=$(jq .MemoryMiB "$docker_settings")
+	restart_docker_with 4096
+	[ "$(containers)" = "$before" ] || fail "Docker has other containers or volumes after the restart"
+	say "Docker's memory for the run: $(docker_memory). It has the same containers and volumes as before"
+}
+restore_docker() {
+	[ -n "$old_limit" ] || return 0
+	if [ -n "$(docker ps --quiet)" ]; then
+		say "MISS a container is running, so Docker keeps 4096 MiB and not $old_limit"
+	else
+		restart_docker_with "$old_limit" || true
+		say "Docker's memory after: $(docker_memory)"
+	fi
+}
+start_cluster() {
+	scripts/cluster.sh start --set gateway.modelPort="$relay_port" --set-string gateway.settings.GATEWAY_MODEL_URL="http://host.docker.internal:$relay_port"
+}
+remove_cluster() {
+	docker unpause "$CLUSTER_NAME-control-plane" >/dev/null 2>&1 || true
+	scripts/cluster.sh remove
+}
+freeze_cluster() { docker pause "$CLUSTER_NAME-control-plane" >/dev/null; }
+wake_cluster() { docker unpause "$CLUSTER_NAME-control-plane" >/dev/null; }
+in_cluster() { kubectl --kubeconfig "$kubeconfig" --namespace local-llm-platform "$@"; }
+sql() { in_cluster exec postgres-0 -- psql --username=postgres --no-psqlrc --quiet --tuples-only --no-align --field-separator=' ' --command "$1"; }
+ready_gateways() { in_cluster get deployment gateway -o jsonpath='{.status.readyReplicas}'; }
+make_key() {
+	in_cluster exec deployment/gateway -c gateway -- python -m local_llm_platform.keys create "$1" 2>/dev/null
+	in_cluster exec deployment/gateway -c gateway -- python -m local_llm_platform.keys limit "$1" --requests-per-minute 1000 --tokens-per-day 9000000 >/dev/null 2>&1
+}
+start_supervisor() {
+	PYTHONPATH='' "$python" -m local_llm_platform.model_side --port "$relay_port" --orders "$orders" >>"$work/supervisor.log" 2>&1 &
+	supervisor=$!
+}
+[ -z "${REHEARSAL:-}" ] || . "$REHEARSAL"
+
+power() { pmset -g batt | awk -F "'" 'NR == 1 { source = $2 } match($0, /[0-9]+%/) { print source ", " substr($0, RSTART, RLENGTH) }'; }
+stop_when_low() {
+	while [[ $(power) != Battery* ]] || [ "$(power | grep -oE '[0-9]+%' | tr -d %)" -ge 30 ]; do sleep 15; done
+	echo "FAIL the battery is under 30%, so the run stops"
+	kill -TERM $$
+}
+within() {
+	local until=$((SECONDS + $1))
+	shift
+	until "$@"; do
+		[ "$SECONDS" -lt "$until" ] || return 1
+		sleep 0.2
+	done
+}
+runs() { curl -q --noproxy '*' -sf -o /dev/null -H @<(echo "Authorization: Bearer $RELAY_KEY") "http://127.0.0.1:$relay_port/versions/$1/health"; }
+is_gone() { ! runs "$1"; }
+groups() { pgrep -P "$supervisor" | tr '\n' ' '; }
+copies_now() { pgrep -fi "^[^ ]*python[^ ]* [^ ]*trials/vllm/.venv/bin/vllm serve" | wc -l | tr -d ' ' || true; }
+has_copies() { [ "$(copies_now)" = "$1" ]; }
+members() { local g; for g in $1; do pgrep -g "$g"; done | tr '\n' ' '; }
+alive() { local p n=0; for p in $1; do [[ $(ps -o stat= -p "$p") =~ ^Z?$ ]] || n=$((n + 1)); done; echo "$n"; }
+none_alive() { [ "$(alive "$1")" = 0 ]; }
+footprint_of() {
+	local p sum=0 one text=
+	for p in $(pgrep -g "$1"); do
+		one=$(footprint --noCategories -f bytes -p "$p" 2>/dev/null | awk '/phys_footprint_peak:/ { print $2 }') || true
+		one=${one:-0}
+		sum=$((sum + one))
+		[ "$one" -lt 100000000 ] || text+=" $(awk -v b="$one" 'BEGIN { printf "%.2f", b / 1073741824 }')"
+	done
+	echo "$(awk -v b="$sum" 'BEGIN { printf "%.2f", b / 1073741824 }') GB at its highest, its largest processes:$text"
+}
+swapouts() { vm_stat | awk '/^Swapouts:/ { print $2 + 0 }'; }
+swapped_since() { echo "$((($(swapouts) - $1) * $(sysctl -n hw.pagesize) / 1048576)) MiB"; }
+sample() { while :; do echo "$(sysctl -n kern.memorystatus_vm_pressure_level) $(sysctl -n kern.memorystatus_level)"; sleep 1; done; }
+pressure() { awk '{ if ($1 > p) p = $1; if (!l || $2 < l) l = $2 } END { printf "%d samples, highest pressure level %d, lowest free memory %d%%", NR, p, l }' "$work/samples"; }
+count_all_the_time() { while :; do copies_now; sleep 0.1; done; }
+writing() { sql "SELECT count(*) FROM usage WHERE status = 'running' AND version = '$second'"; }
+three_write() { [ "$(writing)" = 3 ]; }
+
+cleanup() {
+	local status=$?
+	trap '' HUP INT TERM
+	for job in $guard $sampler $counter $supervisor; do kill "$job" 2>/dev/null || true; done
+	[ -z "$supervisor" ] || wait "$supervisor" 2>/dev/null || true
+	[ -z "$has_cluster" ] || remove_cluster >/dev/null 2>&1 || true
+	restore_docker || true
+	say "end, exit $status, $misses misses. Power: $(power). Copies of vLLM left: $(copies_now)"
+	rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+echo "commit $(git rev-parse HEAD), $(git status --porcelain | wc -l | tr -d ' ') changed files"
+echo "command: bash two_copies.sh.txt, from the repository root. It makes RELAY_KEY and SUPERVISOR_KEY itself"
+echo "$(sysctl -n machdep.cpu.brand_string), $(($(sysctl -n hw.memsize) / 1073741824)) GB, macOS $(sw_vers -productVersion). Power: $(power). Copies of vLLM before: $(copies_now)"
+echo "1 GB is 1024 * 1024 * 1024 bytes, as in docs/decisions.md"
+stop_when_low & guard=$!
+limit_docker
+at_start=$(swapouts)
+
+start_supervisor
+within 20 grep -q 'no orders' "$work/supervisor.log" || fail "the supervisor says nothing about orders"
+has_copies 0 || miss "a copy started without orders"
+say "the supervisor runs without a cluster, and starts no copy"
+
+has_cluster=yes
+start_cluster >"$work/cluster.log" 2>&1 & starting=$!
+within 240 grep -q "orders: active version $first, candidate none" "$work/supervisor.log" || fail "no orders from the cluster"
+ready=$(ready_gateways)
+user=$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 "$gateway/v1/models") || true
+say "empty cluster: the supervisor has its orders while ${ready:-0} gateways are ready, and a user gets status $user"
+[ "${ready:-0}" = 0 ] && [ "$user" = 000 ] || miss "users were let in before the model answered"
+wait "$starting" || fail "the cluster did not start"
+say "the cluster is ready"
+for team in payroll support; do make_key "$team" >>"$work/keys"; done
+
+sql "UPDATE release SET written_by = owner + 1, phase = 'shifting', candidate_version = '$second', candidate_share = 50"
+within 120 runs "$second" || fail "the candidate did not start"
+copies=$(groups)
+say "two copies run: $(copies_now) processes 'vllm serve', process groups $copies"
+say "written to swap from the start until both copies ran, before any chat: $(swapped_since "$at_start")"
+
+at_traffic=$(swapouts)
+sample >"$work/samples" & sampler=$!
+say "100 chats at a share of 50%, 4 at once: $("$python" "$here/chats.py.txt" "$gateway" 100 51 1 "$work/rows" "$story" <"$work/keys")"
+say "memory during the 100 chats: $(pressure), written to swap: $(swapped_since "$at_traffic")"
+sql "SELECT version, status, answer_tokens FROM usage" | "$python" "$here/per_copy.py.txt" "$work/rows"
+for group in $copies; do echo "copy $group: $(footprint_of "$group")"; done
+
+freeze_cluster
+sleep 12
+runs "$first" && runs "$second" && [ "$(groups)" = "$copies" ] || miss "a copy changed while the cluster was away"
+wake_cluster
+say "the cluster was frozen for 12 seconds: process groups $(groups). The log says: $(grep 'no orders' "$work/supervisor.log" | tail -n 1)"
+
+sql "UPDATE release SET written_by = owner + 1, candidate_share = 100"
+"$python" "$here/chats.py.txt" "$gateway" 3 2000 0 "$work/long" \
+	"Write every whole number from 1 to 1000 in digits, one on each line. Do not skip any." \
+	"Write a detailed essay of at least 1500 words about the history of lighthouses, with ten chapters." \
+	"Write twenty different short stories about the sea. Each one has at least 100 words." <"$work/keys" >"$work/long.txt" & long=$!
+within 20 three_write || miss "three long answers did not start on the candidate"
+sql "UPDATE release SET written_by = owner + 1, phase = 'steady', candidate_version = NULL, candidate_share = 0"
+say "the candidate is taken away while it writes $(writing) long answers"
+within 30 is_gone "$second" || miss "the relay still has the candidate's path"
+left=$(writing)
+running=$(copies_now)
+say "the relay no longer has the candidate's path, while $left of its answers go on and $running copies run"
+[ "$left" -gt 0 ] && [ "$running" = 2 ] || miss "no answer was left when the path went away, so this shows nothing about the wait"
+say "a new chat meanwhile: $("$python" "$here/chats.py.txt" "$gateway" 1 7 0 "$work/new" "$story" <"$work/keys"), by $(sql "SELECT version FROM usage WHERE answer_tokens = 7")"
+wait "$long" || true
+say "the long answers: $(cat "$work/long.txt"). In the usage log:"
+sql "SELECT version, status, answer_tokens, 'tokens' FROM usage WHERE answer_tokens > 151"
+[ "$(cat "$work/long.txt")" = "3 of 3 chats ended with [DONE]" ] || miss "an answer was cut off"
+within 60 has_copies 1 || miss "$(copies_now) copies run"
+runs "$first" || miss "the active version does not answer"
+say "then the candidate stopped: $(copies_now) copy runs, and $first answers"
+
+sql "UPDATE release SET written_by = owner + 1, phase = 'testing', candidate_version = '$second'"
+within 120 runs "$second" || fail "the candidate did not start again"
+processes=$(members "$(groups)")
+count_all_the_time >"$work/counts" & counter=$!
+kill -KILL "$supervisor"
+killed=$(now)
+wait "$supervisor" 2>/dev/null || true
+start_supervisor
+within 15 none_alive "$processes" || miss "$(alive "$processes") old processes are left"
+say "the supervisor got kill -9 and was started again at once: after $(awk -v a="$killed" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }') seconds, $(alive "$processes") of the $(wc -w <<<"$processes" | tr -d ' ') processes of its two copies were left"
+within 120 runs "$first" || miss "the active version did not come back"
+within 120 runs "$second" || miss "the candidate did not come back"
+kill "$counter"; wait "$counter" 2>/dev/null || true; counter=''
+most=$(sort -n "$work/counts" | tail -n 1)
+say "both versions answer again, from $(copies_now) copies. $(wc -l <"$work/counts" | tr -d ' ') counts since the kill, at most $most copies at once"
+has_copies 2 && [ "$most" = 2 ] || miss "there were not exactly two copies"
+
+processes=$(members "$(groups)")
+kill -TERM "$supervisor"
+code=0
+wait "$supervisor" || code=$?
+supervisor=''
+say "the supervisor was stopped: exit code $code, $(alive "$processes") of $(wc -w <<<"$processes" | tr -d ' ') processes left"
+[ "$code" = 0 ] && none_alive "$processes" || miss "the stop was not clean"
+kill "$sampler"; wait "$sampler" 2>/dev/null || true; sampler=''
+say "memory from the first chat to here: $(pressure), written to swap: $(swapped_since "$at_traffic")"
+echo "--- the supervisor's own lines in the log"
+grep '^model side' "$work/supervisor.log"
+[ "$misses" = 0 ]

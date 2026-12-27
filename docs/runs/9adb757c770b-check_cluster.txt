@@ -1,0 +1,38 @@
+commit 9adb757c770b8586bdcb8936aa639587d8559f5f
+command: scripts/check_cluster.sh, with docker-wrapper.sh.txt first in PATH as docker
+The pinned images were copied from Docker on the Mac and not downloaded.
+commit 9adb757c770b8586bdcb8936aa639587d8559f5f, 0 changed files
+Darwin 27.2.0 arm64, kind v0.33.0 go1.27.1 darwin/arm64, Docker with 5921 MiB and 1 other running containers
+the cluster of this run is local-llm-platform-check-4fa696d4
+PASS the platform started with mlx-community/Qwen3-4B-Instruct-2507-4bit behind it after 68 seconds
+PASS local-llm-platform/deployment/gateway reaches: relay database
+PASS local-llm-platform/deployment/prometheus reaches: relay prometheus
+PASS Prometheus reads: gateway x 2, gpu x 1, model x 1
+PASS local-llm-platform/pod/stranger reaches: nothing
+With a policy that lets the stranger send anywhere:
+PASS local-llm-platform/pod/stranger reaches: relay other-port internet
+PASS default/pod/stranger reaches: nothing
+With a policy that lets the stranger send anywhere:
+PASS default/pod/stranger reaches: relay other-port internet
+without chats: the cluster used 1910 to 1922 MiB in 14 samples, and Docker's whole Linux at most 1806 MiB
+with 8 clients that chat without a pause: the cluster used 1931 to 1948 MiB in 57 samples, and Docker's whole Linux at most 1871 MiB
+  296 MiB kube-apiserver-local-llm-platform-check-4fa696d4-control-plane
+  242 MiB grafana-66d74bdcdd-6ptmj
+  126 MiB postgres-0
+  102 MiB kube-controller-manager-local-llm-platform-check-4fa696d4-control-plane
+  56 MiB kube-scheduler-local-llm-platform-check-4fa696d4-control-plane
+  56 MiB gateway-5787964947-tjqms
+  55 MiB gateway-5787964947-9npgv
+  52 MiB kindnet-9t7zq
+  44 MiB kube-proxy-ff777
+  43 MiB local-path-provisioner-75f7fc7dc5-z7lbw
+  42 MiB etcd-local-llm-platform-check-4fa696d4-control-plane
+  40 MiB prometheus-cb999d89b-9ppgt
+  21 MiB coredns-559f6c778d-bk92b
+  20 MiB coredns-559f6c778d-mmr45
+running and waiting chats when the measurement with chats began: 4 and 4
+answers by finish reason or error code: length x 81, platform_full x 373
+usage log: 81 chats complete, 20736 answer tokens
+highest with the file cache, since the cluster was made: 3885 MiB
+stopped for lack of memory: 0 processes
+PASS the cluster used at most 1948 MiB of 3072

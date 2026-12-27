@@ -1,0 +1,28 @@
+head 02cc24a94005e25b950336ff81c91cda74156425, 0 changed files; command: bash probe.sh <checkout>; script: probe.sh
+ready on http://127.0.0.1:53710
+== A1. six times from no policy to deny-all, then the pods' own policies
+A1. six times from no policy to deny-all, then the pods' own policies: 200 x 1140 
+== A2. six times from no policy to the pods' own policies, and no deny-all
+A2. six times from no policy to the pods' own policies, and no deny-all: 200 x 1120 
+== C. twice: gateways replaced, no policies
+C: 200 x 676 
+== D. ten new pods in default try from their first moment
+  open until second: {'relay': 0.46} connections: {'relay': 3}
+  open until second: {'relay': 0.48} connections: {'relay': 3}
+  open until second: {'relay': 0.23} connections: {'relay': 2}
+  open until second: {'relay': 0.24} connections: {'relay': 2}
+  open until second: {'relay': 0.25} connections: {'relay': 2}
+  open until second: {'relay': 0.24} connections: {'relay': 2}
+  open until second: {'relay': 0.01} connections: {'relay': 1}
+  open until second: {'relay': 0.01} connections: {'relay': 1}
+  open until second: {'relay': 0.01} connections: {'relay': 1}
+  open until second: {} connections: {}
+== E. a name outside the cluster, asked by a gateway
+Defaulted container "gateway" out of: gateway, prepare (init)
+104.20.23.154   example.com
+172.66.147.243  example.com
+docker.io/kindest/kindnetd:v20260820-69b56db7
+I1226 05:40:54.903330       1 controller.go:173] "Starting controller" name="kube-network-policies"
+I1226 05:40:54.903342       1 controller.go:178] "Waiting for the policy engine to become ready..."
+I1226 05:40:55.404032       1 controller.go:185] "Policy engine is ready."
+[exit 0]

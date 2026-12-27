@@ -1,0 +1,66 @@
+commit 43446dd6d30332a1549a2ccc86a84eed61be9e5a, 0 changed files
+command: bash two_copies.sh.txt, from the repository root. It makes RELAY_KEY and SUPERVISOR_KEY itself
+Apple M5 Pro, 24 GB, macOS 27.2.1, copies of vLLM before the start: 0, clusters: , Docker's memory: 5921 MiB
+power at the start: Battery Power, 59%
+1 GB is 1024 * 1024 * 1024 bytes, as in docs/decisions.md
+   1s  the supervisor runs without a cluster, and starts no copy
+  69s  empty cluster: the supervisor has its orders while 0 gateways are ready, and a user gets status 000
+  86s  ready on http://127.0.0.1:18190
+  88s  one chat before the candidate: 1 of 1 chats ended with [DONE], 20 tokens at most, 4 at once
+ 102s  two copies run: 2 processes 'vllm serve', process groups 25797 25941 
+100 of 100 chats ended with [DONE], 100 tokens at most, 4 at once
+through the gateway, 95% got the first text within 126 ms and the next pieces at 20.4 ms each or faster
+ 152s  100 chats at a share of 50%, from the usage log:
+qwen3-4b-2507-4bit-1 complete 39 chats, 3820 answer tokens
+qwen3-4b-2507-4bit-2 complete 62 chats, 6200 answer tokens
+memory during the chats: 49 samples, highest pressure level 2, lowest free 22%, 712 MiB written to swap
+copy 25797: 4.74 GB at its highest, its largest processes 1.20 3.53 GB
+copy 25941: 4.90 GB at its highest, its largest processes 1.10 3.79 GB
+ 164s  the cluster was frozen for 12 seconds: both versions answer, in the same process groups. The log says: model side: no orders, so nothing changes: ReadTimeout
+ 166s  the candidate is taken away while it writes a long answer
+two_copies.sh.txt: line 127: kill: (27077) - No such process
+ 173s  FAIL the candidate stopped before its answer had ended
+==> supervisor.log <==
+(APIServer pid=25941) INFO 12-26 21:30:51 [loggers.py:347] Engine 000: Avg prompt throughput: 2.7 tokens/s, Avg generation throughput: 59.7 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 1 reqs, CPU KV cache usage: 0.0%
+(APIServer pid=25941) INFO 12-26 21:30:53 [launcher.py:263] [shutdown] API server: shutdown triggered
+(APIServer pid=25941) INFO 12-26 21:30:53 [launcher.py:276] [shutdown] API server: stopping engine client mode=abort timeout=0s
+(APIServer pid=25941) INFO 12-26 21:30:53 [core_client.py:832] [shutdown] MPClient: start timeout=0s
+(APIServer pid=25941) INFO 12-26 21:30:53 [core_client.py:834] [shutdown] MPClient: stopping engine manager
+(APIServer pid=25941) INFO 12-26 21:30:53 [utils.py:741] [shutdown] Process manager: send sigterm to process EngineCore
+(APIServer pid=25941) WARNING 12-26 21:30:53 [utils.py:761] [shutdown] Process manager: force killing remaining processes count=1
+(APIServer pid=25941) WARNING 12-26 21:30:53 [utils.py:766] [shutdown] Process manager: force killing remaining process EngineCore pid 26015
+(EngineCore pid=26015) INFO 12-26 21:30:53 [core.py:1749] [shutdown] EngineCore: trigger received signal=SIGTERM
+(EngineCore pid=26015) INFO 12-26 21:30:53 [core.py:1962] [shutdown] EngineCore: start mode=abort timeout=0s
+(EngineCore pid=26015) INFO 12-26 21:30:53 [core.py:1993] [shutdown] EngineCore: request processing complete; starting resource teardown
+(EngineCore pid=26015) INFO 12-26 21:30:53 [core.py:1797] [shutdown] EngineCore: exiting busy loop
+(EngineCore pid=26015) INFO 12-26 21:30:53 [worker.py:542] Metal worker shutdown complete
+(APIServer pid=25941) INFO 12-26 21:30:53 [core_client.py:836] [shutdown] MPClient: engine manager stopped
+(APIServer pid=25941) INFO 12-26 21:30:53 [core_client.py:837] [shutdown] MPClient: cleaning up background resources
+(APIServer pid=25941) INFO 12-26 21:30:53 [core_client.py:839] [shutdown] MPClient: complete
+(APIServer pid=25941) INFO 12-26 21:30:53 [launcher.py:285] [shutdown] API server: engine client stopped
+(APIServer pid=25941) INFO 12-26 21:30:53 [launcher.py:288] [shutdown] API server: signalling HTTP server shutdown
+(APIServer pid=25941) INFO 12-26 21:30:53 [launcher.py:311] [shutdown] API server: shutting down FastAPI HTTP server
+INFO:     Shutting down
+
+==> cluster.log <==
+#17 unpacking to localhost/llp-supervisor-run-gateway:latest
+#17 unpacking to localhost/llp-supervisor-run-gateway:latest 0.2s done
+#17 DONE 0.8s
+namespace/local-llm-platform serverside-applied
+namespace/default serverside-applied
+networkpolicy.networking.k8s.io/deny-all serverside-applied
+secret/postgres-password created
+secret/gateway-password created
+secret/model-key serverside-applied
+secret/supervisor-key serverside-applied
+No resources found
+Release "platform" does not exist. Installing it now.
+NAME: platform
+LAST DEPLOYED: Sat Dec 26 21:28:51 2026
+NAMESPACE: local-llm-platform
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+TEST SUITE: None
+ready on http://127.0.0.1:18190
+ 175s  removed the cluster, exit 1. Power: Battery Power, 56%. Copies of vLLM left: 0

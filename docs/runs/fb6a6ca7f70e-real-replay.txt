@@ -1,0 +1,83 @@
+AC Power after 7 checks, Sun Dec 27 13:20:23 CET 2026
+commit 1f30d993cc9b868afb96e73bdfd226ae090be304, 0 changed files
+command: bash run/real_replay.sh, from the repository root. It makes RELAY_KEY and SUPERVISOR_KEY itself
+Apple M5 Pro, 24 GB, macOS 27.2.1. Power: AC Power, 23%. Low power mode: . Copies of vLLM before: 0
+the replays: --total-seconds 0.1 qwen3-4b-2507-4bit-dwq-1, which has to be stopped, and then qwen3-4b-2507-4bit-dwq-1, which has to be released
+   0s  free memory before the run: 77%, total = 2048.00M  used = 1080.00M  free = 968.00M  (encrypted), 2948 MiB locked
+   3s  Docker was stopped and had 6144 MiB in its settings. Now it runs with 4096 MiB, 3915 MiB in its Linux
+ 174s  the cluster is ready, and qwen3-4b-2507-4bit-1 gets all chats
+answer: A gateway in front of a language model acts as a proxy or entry point that manages access, authentication, rate limiting, and request routing to the model. It can also handle preprocessing, caching, and load balancing to improve performance and security.
+answer: A gateway in front of a language model can limit: /  / 1. **API request rate** – to prevent any single team from overwhelming the system with too many requests per second.   / 2. **Token usage** – to cap the number of input or output tokens per team, controlling cost and usage.   / 3. **Geographic access** – to restrict which regions or networks a team can use the model from, improving security and compliance.
+note: 
+dashboard: 684 letters, 2 panels with No data
+ 189s  $ uv run python scripts/replay.py --total-seconds 0.1 qwen3-4b-2507-4bit-dwq-1
+   0 s  qwen3-4b-2507-4bit-dwq-1: steady, with 0% of the chats
+  29 s  qwen3-4b-2507-4bit-dwq-1: starting, with 0% of the chats
+  56 s  qwen3-4b-2507-4bit-dwq-1: testing, with 0% of the chats
+ 116 s  qwen3-4b-2507-4bit-dwq-1: shifting, with 10% of the chats
+ 127 s  qwen3-4b-2507-4bit-dwq-1: stopped, slow_total, 7 of 7 answers took over 0.1 seconds in total, and the limit is 5%
+The users got 984 whole answers and 0 errors.
+ 327s  $ uv run python scripts/replay.py qwen3-4b-2507-4bit-dwq-1
+   0 s  qwen3-4b-2507-4bit-dwq-1: steady, with 0% of the chats
+  29 s  qwen3-4b-2507-4bit-dwq-1: starting, with 0% of the chats
+  56 s  qwen3-4b-2507-4bit-dwq-1: testing, with 0% of the chats
+ 114 s  qwen3-4b-2507-4bit-dwq-1: shifting, with 10% of the chats
+ 230 s  qwen3-4b-2507-4bit-dwq-1: shifting, with 50% of the chats
+ 270 s  qwen3-4b-2507-4bit-dwq-1: shifting, with 100% of the chats
+ 359 s  qwen3-4b-2507-4bit-dwq-1: released
+The users got 2939 whole answers and 0 errors.
+ 693s  memory from the first replay to here: 499 samples, highest pressure level 2, lowest free memory 23%, written to swap: 0 MiB
+answer: A gateway in front of a language model acts as a filter or entry point that controls access to the model, often managing authentication, rate limiting, and request routing. It can also preprocess inputs, apply safety checks, or route requests to specific models based on user intent or context.
+answer: A gateway in front of a language model can limit:   / 1. **Request rate** – to prevent overwhelming the model or backend services.   / 2. **Token usage** – to control how much input or output each team can generate per session.   / 3. **Access permissions** – to ensure only authorized teams can use the model, based on roles or policies.
+note: 
+dashboard: 1048 letters, 0 panels with No data
+/tmp/run/run/real_replay.sh: line 149: kill: (69708) - No such process
+--- the controller's log, from the pod that took the request
+2026-12-27 12:25:55,324 release controller: owns the releases with number 3
+2026-12-27 12:25:55,325 release controller: request 2: qwen3-4b-2507-4bit-dwq-1
+2026-12-27 12:26:25,385 release controller: request 2: qwen3-4b-2507-4bit-dwq-1 is starting, with 0% of the chats
+2026-12-27 12:26:51,876 release controller: request 2: qwen3-4b-2507-4bit-dwq-1 is testing, with 0% of the chats
+2026-12-27 12:27:50,384 release controller: request 2: qwen3-4b-2507-4bit-dwq-1 is shifting, with 10% of the chats
+2026-12-27 12:29:45,767 release controller: request 2: qwen3-4b-2507-4bit-dwq-1 is shifting, with 50% of the chats
+2026-12-27 12:30:25,891 release controller: request 2: qwen3-4b-2507-4bit-dwq-1 is shifting, with 100% of the chats
+2026-12-27 12:31:53,634 release controller: request 2: qwen3-4b-2507-4bit-dwq-1 is released
+--- the request in PostgreSQL
+1 qwen3-4b-2507-4bit-dwq-1 stopped slow_total 48 00:02:06.766122 7 of 7 answers took over 0.1 seconds in total, and the limit is 5%
+2 qwen3-4b-2507-4bit-dwq-1 released  48 00:05:58.307486 
+baseline (bad, chats) for failed, first text and total: [[0, 238], [0, 238], [236, 238]]
+baseline (bad, chats) for failed, first text and total: [[0, 206], [0, 206], [0, 206]]
+the release now: steady qwen3-4b-2507-4bit-dwq-1 no candidate qwen3-4b-2507-4bit-1
+--- the users
+1 qwen3-4b-2507-4bit-1 complete 961
+1 qwen3-4b-2507-4bit-dwq-1 complete 10
+2 qwen3-4b-2507-4bit-1 complete 1956
+2 qwen3-4b-2507-4bit-dwq-1 complete 966
+seconds to the first byte and in total, half and 95% of the whole answers, by request and version:
+1 qwen3-4b-2507-4bit-1 0.07 0.10 0.29 0.51
+1 qwen3-4b-2507-4bit-dwq-1 0.06 0.11 0.36 0.41
+2 qwen3-4b-2507-4bit-1 0.06 0.10 0.29 0.49
+2 qwen3-4b-2507-4bit-dwq-1 0.06 0.10 0.29 0.50
+--- the Mac
+ 725s  copies of vLLM now: 1, and qwen3-4b-2507-4bit-dwq-1 answers: yes
+memory of the copies: footprint of each process of each copy, plus the cache of 640 MiB per copy from versions.json, because footprint leaves it out
+2 copies: 80 samples, at most 10287 MiB together, and at most 9864 MiB locked in the whole Mac
+1 copies: 25 samples, at most 5300 MiB together, and at most 6430 MiB locked in the whole Mac
+model side: no orders, so nothing changes: ConnectError
+model side: no orders, so nothing changes: RemoteProtocolError
+model side: orders: active version qwen3-4b-2507-4bit-1, candidate none
+model side: starting vLLM with version qwen3-4b-2507-4bit-1
+model side: version qwen3-4b-2507-4bit-1 is ready on http://127.0.0.1:8100
+model side: orders: active version qwen3-4b-2507-4bit-1, candidate qwen3-4b-2507-4bit-dwq-1
+model side: starting vLLM with version qwen3-4b-2507-4bit-dwq-1
+model side: version qwen3-4b-2507-4bit-dwq-1 is ready on http://127.0.0.1:8100
+model side: orders: active version qwen3-4b-2507-4bit-1, candidate none
+model side: version qwen3-4b-2507-4bit-dwq-1 is no longer ordered and ends its answers
+model side: version qwen3-4b-2507-4bit-dwq-1 is stopped
+model side: orders: active version qwen3-4b-2507-4bit-1, candidate qwen3-4b-2507-4bit-dwq-1
+model side: starting vLLM with version qwen3-4b-2507-4bit-dwq-1
+model side: version qwen3-4b-2507-4bit-dwq-1 is ready on http://127.0.0.1:8100
+model side: orders: active version qwen3-4b-2507-4bit-dwq-1, candidate none
+model side: version qwen3-4b-2507-4bit-1 is no longer ordered and ends its answers
+model side: version qwen3-4b-2507-4bit-1 is stopped
+ 737s  Docker is stopped again, with 6144 MiB in its settings
+ 738s  end, exit 0, 0 misses. Power: AC Power, 22%. Copies of vLLM left: 0

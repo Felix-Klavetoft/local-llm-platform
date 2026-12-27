@@ -1,0 +1,16 @@
+head 82e2f8bb0f651b208cd1479dcd32e048d5753325
+command: trials/vllm/run.sh
+
+commit 82e2f8bb0f651b208cd1479dcd32e048d5753325, 0 changed files in trials/vllm
+Apple M5 Pro, 24 GB, macOS 27.2.1
+vllm 0.35.0+cpu, vllm-metal 0.35.0, mlx 0.32.5
+Qwen/Qwen3-0.6B c1899de289a04d12100db370d81485cdf75e47ca
+PASS gpu: vLLM logged 'MLX device set to: Device(gpu, 0)'
+PASS usage: the client asked for 32 tokens, and the stream reported 32
+PASS stream: 347 pieces of text had arrived and vLLM reported one running request, at most 160 ms before the client hung up
+PASS hang-up: the client hung up (curl exit 28). After the last look, where vLLM had made 349 of 3500 tokens, it made 13 more, then reported no running request, and did not count the answer as finished
+vLLM's own counter of aborted requests: 0
+PASS metrics: with 6 clients, running went 0 to 4 to 0 and waiting 0 to 2 to 0
+PASS metrics: the token counter rose by 3600, and the answers reported 3600
+GPU use of the whole Mac: 0% before vLLM started, at most 100% during it
+exit 0

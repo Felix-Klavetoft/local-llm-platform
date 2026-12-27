@@ -1,0 +1,19 @@
+head 3a5ccb090d658db8464f41491caabed942b9af51, 0 changed files
+command: bash real-model.sh.txt <checkout> <folder>. The script makes RELAY_KEY and QUALITY_MODEL_KEY itself
+script: real-model.sh.txt
+Apple M5 Pro, 24 GB, macOS 27.2.1
+vllm 0.35.0+cpu, vllm-metal 0.35.0, mlx 0.32.5
+model side: starting vLLM with mlx-community/Qwen3-4B-Instruct-2507-4bit
+model side: ready on http://127.0.0.1:8177
+$ uv run python -m local_llm_platform.quality http://127.0.0.1:8177 mlx-community/Qwen3-4B-Instruct-2507-4bit 50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b real-model.json
+approved: mlx-community/Qwen3-4B-Instruct-2507-4bit, version 50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b
+commit 3a5ccb090d658db8464f41491caabed942b9af51
+started 2026-12-26 16:54:22 UTC, took 34.6 seconds
+settings: temperature 0, max_completion_tokens 512, seconds_per_answer 60
+must be right: 12 of 12 right
+others: 37 of 38 right
+  low-stock is wrong: "[\"screen\"]"
+report: /tmp/run/ev/real-model.json
+exit code 0
+model side ended with 0
+the key is in neither the model side's log nor the report
