@@ -1,0 +1,250 @@
+import os
+import sys
+lazy import fcntl
+lazy from pathlib import Path
+
+import pytest
+
+from integration import cluster
+from integration.cluster import SCRIPT, Cluster
+from integration.parts import Finished, run
+from tests.fake_model import KEY
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="runs on macOS")
+
+FAKE_KIND = """echo "$@" >>"$HOME/calls"
+[ "$*" != "get clusters" ] || echo config"""
+MADE_BY_SOMEBODY_ELSE = "echo /var"
+MADE_BY_THE_SCRIPT = "echo '/var /made-by-local-llm-platform '"
+DOES_NOT_ANSWER = "echo made-up error >&2; exit 1"
+PUBLISHED = f"ghcr.io/made-up/gateway:{'a' * 40}@sha256:{'b' * 64}"
+HAS_NO_IMAGE = f"""echo "$@" >>"$HOME/docker-calls"
+case "$*" in *inspecti*) exit 1 ;; *) {MADE_BY_THE_SCRIPT} ;; esac"""
+ENDS_THE_WATCH = f"""case "$*" in
+"kustomize argocd") cat argocd/network.yaml ;;
+*managed-fields*) echo '{{"items": []}}' ;;
+*"get deployment gateway"*) echo {PUBLISHED} ;;
+*"get application platform"*) rm "$HOME"/.local/state/*/*/config.following ;;
+*" apply "* | "apply "*) cat >>"$HOME/applied" ;;
+esac"""
+FINDS_ONE_KEY = """echo "$@" >>"$HOME/gh-calls"
+case "$*" in *--paginate*) echo 17 ;; esac"""
+
+
+def write_programs(home: Path, **scripts: str) -> Path:
+    programs = home / "programs"
+    programs.mkdir(exist_ok=True)
+    for name, script in scripts.items():
+        (programs / name).write_text(f"#!/bin/sh\n{script}\n")
+        (programs / name).chmod(0o755)
+    return programs
+
+
+def cluster_command(
+    home: Path,
+    *arguments: str,
+    docker: str = DOES_NOT_ANSWER,
+    gh: str = DOES_NOT_ANSWER,
+    kubectl: str = "",
+    **variables: str,
+) -> Finished:
+    programs = write_programs(
+        home,
+        kind=FAKE_KIND,
+        kubectl=kubectl,
+        docker=docker,
+        gh=gh,
+    )
+    path = f"{programs}{os.pathsep}{os.environ['PATH']}"
+    own = {
+        "HOME": str(home),
+        "PATH": path,
+        "KIND_EXPERIMENTAL_PROVIDER": "docker",
+        "SUPERVISOR_KEY": "made-up-too-and-32-characters-long",
+    }
+    return run(SCRIPT, *arguments, **own | variables)
+
+
+@pytest.mark.parametrize(
+    ("docker", "error"),
+    [
+        (MADE_BY_SOMEBODY_ELSE, "This script did not make the cluster config"),
+        (DOES_NOT_ANSWER, "did not answer whether this script made the cluster config"),
+    ],
+)
+def test_remove_leaves_a_cluster_and_a_login_that_it_may_not_have_made(
+    tmp_path: Path,
+    docker: str,
+    error: str,
+) -> None:
+    login = tmp_path / ".kube" / "config"
+    login.parent.mkdir()
+    login.write_text("made-up login")
+
+    refused = cluster_command(
+        tmp_path,
+        "remove",
+        docker=docker,
+        CLUSTER_NAME="config",
+    )
+
+    assert refused.code == 1
+    assert error in refused.err
+    assert login.read_text() == "made-up login"
+    assert (tmp_path / "calls").read_text() == "get clusters\n"
+
+
+def test_remove_needs_no_login_and_tries_the_deploy_key_again(tmp_path: Path) -> None:
+    state = tmp_path / ".local/state/local-llm-platform/clusters"
+    state.mkdir(parents=True)
+    for name in ("config.kubeconfig", "config.following"):
+        (state / name).write_text("made-up\n")
+    key, other = state / "config.deploy-key", state / "config-2.deploy-key"
+    key.write_text("argocd-config-made-up\n")
+    other.write_text("argocd-config-2-made-up\n")
+
+    def remove(gh: str) -> Finished:
+        fakes = {"docker": MADE_BY_THE_SCRIPT, "gh": gh}
+        return cluster_command(tmp_path, "remove", **fakes, CLUSTER_NAME="config")
+
+    signed_out = remove(DOES_NOT_ANSWER)
+
+    assert signed_out.code == 69
+    assert "delete cluster --name config\n" in (tmp_path / "calls").read_text()
+    assert "argocd-config-made-up" in signed_out.err
+    assert "local-llm-platform/settings/keys" in signed_out.err
+    assert set(state.iterdir()) == {key, other}
+
+    assert remove(FINDS_ONE_KEY).code == 0
+
+    listed, deleted = (tmp_path / "gh-calls").read_text().splitlines()
+    assert '.title == "argocd-config-made-up"' in listed
+    assert "--method DELETE" in deleted
+    assert deleted.endswith("local-llm-platform/keys/17")
+    assert set(state.iterdir()) == {other}
+
+
+def test_follow_reads_a_public_repository_without_a_key_or_a_login(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / ".local/state/local-llm-platform/clusters"
+    state.mkdir(parents=True)
+    (state / "config.kubeconfig").write_text("made-up login")
+    write_programs(tmp_path, curl="printf 200", helm="echo '{}'", sleep="")
+
+    followed = cluster_command(
+        tmp_path,
+        "follow",
+        docker=HAS_NO_IMAGE,
+        gh='echo "$@" >>"$HOME/gh-calls"',
+        kubectl=ENDS_THE_WATCH,
+        CLUSTER_NAME="config",
+    )
+
+    assert followed.code == 0, followed.err
+    applied = (tmp_path / "applied").read_text()
+    assert "repoURL: https://github.com/" in applied
+    assert "git@github.com" not in applied
+    assert "- port: 443\n" in applied
+    assert "- port: 22\n" not in applied
+    assert f"crictl pull {PUBLISHED}\n" in (tmp_path / "docker-calls").read_text()
+    assert not (tmp_path / "gh-calls").exists()
+    assert not (state / "config.deploy-key").exists()
+
+
+def test_start_says_how_to_keep_the_database_when_the_login_is_lost(
+    tmp_path: Path,
+) -> None:
+    refused = cluster_command(
+        tmp_path,
+        "start",
+        docker=MADE_BY_THE_SCRIPT,
+        CLUSTER_NAME="config",
+        RELAY_KEY=KEY,
+    )
+
+    assert refused.code == 1
+    login = tmp_path / ".local/state/local-llm-platform/clusters/config.kubeconfig"
+    assert f"kind export kubeconfig --name config --kubeconfig '{login}'" in refused.err
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["made up", "made-\N{LATIN SMALL LETTER U WITH DIAERESIS}p", "made-up\n"],
+)
+def test_start_refuses_a_key_that_the_gateway_cannot_accept(
+    tmp_path: Path,
+    key: str,
+) -> None:
+    refused = cluster_command(tmp_path, "start", RELAY_KEY=key)
+
+    assert refused.code == 1
+    assert "RELAY_KEY" in refused.err
+    assert key.strip() not in refused.err
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("name", ["RELAY_KEY", "SUPERVISOR_KEY"])
+def test_start_refuses_a_key_that_the_supervisor_cannot_accept(
+    tmp_path: Path,
+    name: str,
+) -> None:
+    keys = {"RELAY_KEY": KEY, name: "x" * 31}
+
+    refused = cluster_command(tmp_path, "start", **keys)
+
+    assert refused.code == 1
+    assert f"{name} has to have at least 32 characters" in refused.err
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize(
+    ("ports", "error", "says_remove"),
+    [
+        (DOES_NOT_ANSWER, "docker did not say which ports the cluster config", False),
+        ("true", "The cluster may have stopped", False),
+        ("echo '30080/tcp -> 127.0.0.1:8080'", "from before the supervisor", True),
+    ],
+)
+def test_start_says_to_remove_a_cluster_only_when_it_has_no_port_for_orders(
+    tmp_path: Path,
+    ports: str,
+    error: str,
+    *,
+    says_remove: bool,
+) -> None:
+    state = tmp_path / ".local/state/local-llm-platform/clusters"
+    state.mkdir(parents=True)
+    (state / "config.kubeconfig").write_text("made-up login")
+
+    refused = cluster_command(
+        tmp_path,
+        "start",
+        docker=f'if [ "$1" = port ]; then {ports}; else {MADE_BY_THE_SCRIPT}; fi',
+        CLUSTER_NAME="config",
+        RELAY_KEY=KEY,
+    )
+
+    assert refused.code == 1
+    assert error in refused.err
+    assert ("cluster.sh remove" in refused.err) is says_remove
+
+
+def test_a_start_that_is_not_killed_in_time_shows_what_it_wrote(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert sys.platform != "win32"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cluster, "START_SECONDS", 2)
+    state = tmp_path / ".local/state/local-llm-platform/clusters"
+    state.mkdir(parents=True)
+    another_start = os.open(state, os.O_RDONLY)
+    fcntl.flock(another_start, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(TimeoutError) as failure:
+            Cluster("made-up").kill_start(lambda: False)
+    finally:
+        os.close(another_start)
+
+    assert "This one goes on when it has ended" in str(failure.value)

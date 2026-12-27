@@ -1,0 +1,250 @@
+rule_files:
+  - alerts.yaml
+evaluation_interval: 10s
+tests:
+  - name: the results that are the platform's fault raise Errors together, and none of them can be left out, and it clears
+    interval: 10s
+    input_series:
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="200", result="complete", instance="one"}
+        values: 0+99x240
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="200", result="model_unavailable", instance="one"}
+        values: 0x59 0+1x60 60x120
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="200", result="model_timeout", instance="one"}
+        values: 0x59 0+1x60 60x120
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="503", result="platform_full", instance="one"}
+        values: 0x59 0+1x60 60x120
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="503", result="keys_unavailable", instance="one"}
+        values: 0x59 0+1x60 60x120
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="503", result="quotas_unavailable", instance="one"}
+        values: 0x59 0+1x60 60x120
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="500", result="internal_error", instance="one"}
+        values: 0x59 0+1x60 60x120
+    alert_rule_test:
+      - {eval_time: 10m, alertname: Errors}
+      - eval_time: 20m
+        alertname: Errors
+        exp_alerts:
+          - exp_annotations: {summary: More than about 5% of the requests failed because of the platform.}
+      - {eval_time: 26m, alertname: Errors}
+  - name: failures and slow answers between the first two readings that show them raise the alerts, and they clear
+    interval: 10s
+    input_series:
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="200", result="complete", instance="one"}
+        values: 0+1x72
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="502", result="model_unavailable", instance="one"}
+        values: 0x29 20x42
+      - series: llm_gateway_first_text_seconds_bucket{version="v1", le="2.0", instance="one"}
+        values: 0x72
+      - series: llm_gateway_first_text_seconds_count{version="v1", instance="one"}
+        values: 0x29 20x42
+      - series: llm_gateway_chat_seconds_bucket{version="v1", outcome="timed_out", le="60.0", instance="one"}
+        values: 0x72
+      - series: llm_gateway_chat_seconds_count{version="v1", outcome="timed_out", instance="one"}
+        values: 0x29 20x42
+    alert_rule_test:
+      - {eval_time: 4m50s, alertname: Errors}
+      - eval_time: 7m
+        alertname: Errors
+        exp_alerts:
+          - exp_annotations: {summary: More than about 5% of the requests failed because of the platform.}
+      - eval_time: 7m
+        alertname: SlowFirstText
+        exp_alerts:
+          - exp_labels: {version: v1}
+            exp_annotations: {summary: More than about 5% of the streamed answers took over 2 seconds to show text.}
+      - eval_time: 7m
+        alertname: SlowChats
+        exp_alerts:
+          - exp_labels: {version: v1}
+            exp_annotations: {summary: More than about 5% of the chats took over 60 seconds.}
+      - {eval_time: 11m, alertname: Errors}
+      - {eval_time: 11m, alertname: SlowFirstText}
+      - {eval_time: 11m, alertname: SlowChats}
+  - name: requests that are the client's fault, and clients that leave, are no errors
+    interval: 10s
+    input_series:
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="200", result="complete", instance="one"}
+        values: 0+1x60
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="401", result="invalid_api_key", instance="one"}
+        values: _ 9+9x59
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="429", result="tokens_per_day_reached", instance="one"}
+        values: _ 9+9x59
+      - series: llm_gateway_requests_total{path="/v1/chat/completions", status="200", result="hung_up", instance="one"}
+        values: _ 9+9x59
+    alert_rule_test:
+      - {eval_time: 10m, alertname: Errors}
+  - name: a slow first text raises SlowFirstText, and it clears
+    interval: 10s
+    input_series:
+      - series: llm_gateway_first_text_seconds_bucket{version="v1", le="2.0", instance="one"}
+        values: 0+10x60 600+9x30 870+10x150
+      - series: llm_gateway_first_text_seconds_count{version="v1", instance="one"}
+        values: 0+10x240
+    alert_rule_test:
+      - {eval_time: 10m, alertname: SlowFirstText}
+      - eval_time: 15m
+        alertname: SlowFirstText
+        exp_alerts:
+          - exp_labels: {version: v1}
+            exp_annotations: {summary: More than about 5% of the streamed answers took over 2 seconds to show text.}
+      - {eval_time: 21m, alertname: SlowFirstText}
+  - name: long chats raise SlowChats, and it clears
+    interval: 10s
+    input_series:
+      - series: llm_gateway_chat_seconds_bucket{version="v1", outcome="complete", le="60.0", instance="one"}
+        values: 0+9x240
+      - series: llm_gateway_chat_seconds_count{version="v1", outcome="complete", instance="one"}
+        values: 0+9x240
+      - series: llm_gateway_chat_seconds_bucket{version="v1", outcome="timed_out", le="60.0", instance="two"}
+        values: 0x240
+      - series: llm_gateway_chat_seconds_count{version="v1", outcome="timed_out", instance="two"}
+        values: 0x59 0+1x30 30x150
+    alert_rule_test:
+      - {eval_time: 10m, alertname: SlowChats}
+      - eval_time: 15m
+        alertname: SlowChats
+        exp_alerts:
+          - exp_labels: {version: v1}
+            exp_annotations: {summary: More than about 5% of the chats took over 60 seconds.}
+      - {eval_time: 21m, alertname: SlowChats}
+  - name: a full queue raises QueueFull after a minute, by the limit that holds, and it clears
+    interval: 10s
+    input_series:
+      - series: llm_platform_waiting_chats{instance="one"}
+        values: 3x11 4x11 4x11 0x11
+      - series: llm_platform_waiting_chats{instance="two"}
+        values: 3x11 4x11 4x11 0x11
+      - series: llm_platform_waiting_chats_limit{instance="one"}
+        values: 4x23 5x23
+      - series: llm_platform_waiting_chats_limit{instance="two"}
+        values: 4x23 5x23
+    alert_rule_test:
+      - {eval_time: 2m30s, alertname: QueueFull}
+      - eval_time: 3m30s
+        alertname: QueueFull
+        exp_alerts:
+          - exp_annotations: {summary: "The platform's queue is full, so new chats are refused."}
+      - {eval_time: 4m30s, alertname: QueueFull}
+  - name: a model that does not answer raises ModelDown, and it clears
+    interval: 10s
+    input_series:
+      - series: up{job="model", instance="relay"}
+        values: 1x11 0x11 1x11
+    alert_rule_test:
+      - {eval_time: 2m30s, alertname: ModelDown}
+      - eval_time: 3m30s
+        alertname: ModelDown
+        exp_alerts:
+          - exp_labels: {job: model, instance: relay}
+            exp_annotations: {summary: The model does not answer through the relay on the Mac.}
+      - {eval_time: 4m30s, alertname: ModelDown}
+  - name: a model that Prometheus does not ask raises ModelDown, and it clears
+    interval: 10s
+    input_series:
+      - series: up{job="model", instance="relay"}
+        values: 1x11 stale _x10 1x11
+    alert_rule_test:
+      - {eval_time: 2m30s, alertname: ModelDown}
+      - eval_time: 3m30s
+        alertname: ModelDown
+        exp_alerts:
+          - exp_labels: {job: model}
+            exp_annotations: {summary: The model does not answer through the relay on the Mac.}
+      - {eval_time: 4m30s, alertname: ModelDown}
+  - name: one gateway without metrics raises MeasurementMissing, and it clears
+    interval: 10s
+    input_series:
+      - series: up{job="gateway", instance="one"}
+        values: 1x35
+      - series: up{job="gateway", instance="two"}
+        values: 1x11 0x11 1x11
+      - series: llm_platform_waiting_chats{job="gateway", instance="one"}
+        values: 0x35
+      - series: llm_platform_waiting_chats{job="gateway", instance="two"}
+        values: 0x11 stale _x10 0x11
+      - &gpu
+        series: mac_gpu_busy_seconds_total{job="gpu", instance="relay"}
+        values: 0+1x35
+    alert_rule_test:
+      - {eval_time: 2m30s, alertname: MeasurementMissing}
+      - eval_time: 3m30s
+        alertname: MeasurementMissing
+        exp_alerts:
+          - exp_labels: {measurement: gateway, job: gateway, instance: two}
+            exp_annotations: {summary: A gateway shows no metrics.}
+      - {eval_time: 4m30s, alertname: MeasurementMissing}
+  - name: no gateway at all raises MeasurementMissing, and it clears
+    interval: 10s
+    input_series:
+      - series: up{job="gateway", instance="one"}
+        values: 1x11 stale _x10 1x11
+      - series: llm_platform_waiting_chats{job="gateway", instance="one"}
+        values: 0x11 stale _x10 0x11
+      - *gpu
+    alert_rule_test:
+      - {eval_time: 2m30s, alertname: MeasurementMissing}
+      - eval_time: 3m30s
+        alertname: MeasurementMissing
+        exp_alerts:
+          - exp_labels: {measurement: gateway, job: gateway}
+            exp_annotations: {summary: A gateway shows no metrics.}
+      - {eval_time: 4m30s, alertname: MeasurementMissing}
+  - name: a gateway without the platform's chats raises MeasurementMissing, and it clears
+    interval: 10s
+    input_series:
+      - series: up{job="gateway", instance="one"}
+        values: 1x35
+      - series: llm_platform_waiting_chats{job="gateway", instance="one"}
+        values: 0x11 stale _x10 0x11
+      - *gpu
+    alert_rule_test:
+      - {eval_time: 2m30s, alertname: MeasurementMissing}
+      - eval_time: 3m30s
+        alertname: MeasurementMissing
+        exp_alerts:
+          - exp_labels: {measurement: chats on the platform, job: gateway, instance: one}
+            exp_annotations: {summary: "A gateway cannot count the platform's chats in the database."}
+      - {eval_time: 4m30s, alertname: MeasurementMissing}
+  - name: a GPU without a reading raises MeasurementMissing, an idle GPU does not, and it clears
+    interval: 10s
+    input_series:
+      - series: up{job="gateway", instance="one"}
+        values: 1x35
+      - series: llm_platform_waiting_chats{job="gateway", instance="one"}
+        values: 0x35
+      - series: mac_gpu_busy_seconds_total{job="gpu", instance="relay"}
+        values: 0x11 stale _x10 0x11
+    alert_rule_test:
+      - {eval_time: 2m30s, alertname: MeasurementMissing}
+      - eval_time: 3m30s
+        alertname: MeasurementMissing
+        exp_alerts:
+          - exp_labels: {measurement: GPU of the Mac}
+            exp_annotations: {summary: "There is no reading of the Mac's GPU."}
+      - {eval_time: 4m30s, alertname: MeasurementMissing}
+  - name: a release controller that is down raises ReleaseControllerDown, and it clears
+    interval: 10s
+    input_series:
+      - series: up{job="release-controller", instance="controller"}
+        values: 1x11 0x11 1x11
+    alert_rule_test:
+      - {eval_time: 1m50s, alertname: ReleaseControllerDown}
+      - eval_time: 3m10s
+        alertname: ReleaseControllerDown
+        exp_alerts:
+          - exp_labels: {job: release-controller, instance: controller}
+            exp_annotations: {summary: "The release controller shows no metrics, so no release goes on."}
+      - {eval_time: 4m30s, alertname: ReleaseControllerDown}
+  - name: a stopped release raises ReleaseStopped with the reason, until another one has ended
+    interval: 10s
+    input_series:
+      - series: llm_release_stopped{version="v2", reason="failed", job="release-controller"}
+        values: _x5 1x11 stale
+    alert_rule_test:
+      - {eval_time: 40s, alertname: ReleaseStopped}
+      - eval_time: 2m
+        alertname: ReleaseStopped
+        exp_alerts:
+          - exp_labels: {version: v2, reason: failed, job: release-controller}
+            exp_annotations: {summary: "The release of v2 was stopped: failed."}
+      - {eval_time: 4m, alertname: ReleaseStopped}
