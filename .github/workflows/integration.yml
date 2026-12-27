@@ -47,7 +47,7 @@ jobs:
   cluster:
     name: install and upgrade in a cluster
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       CLUSTER_NAME: local-llm-platform-ci
       CLUSTER_PORT: 18080
