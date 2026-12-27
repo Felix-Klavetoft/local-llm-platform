@@ -1,0 +1,322 @@
+{
+  "variant": "8-bit",
+  "model": "mlx-community/Qwen3-4B-Instruct-2507-8bit@0e42af58449718de7931ee04f28191fbe6c43a56",
+  "flags": "--max-model-len=4096 --max-num-seqs=4 --max-num-batched-tokens=256 --kv-cache-memory-bytes=671088640",
+  "commit": "71003260af9aaa1c4975bf402206d70a9ac2d28a",
+  "started": "2026-12-27T11:26:56Z",
+  "hardware": "Apple M5 Pro, 24 GB, macOS 27.2.1",
+  "versions": "vllm 0.35.0+cpu, vllm-metal 0.35.0, mlx 0.32.5",
+  "start_seconds": 11.7,
+  "cold": {
+    "clients": 1,
+    "warmups": 0,
+    "requests": 1,
+    "input_tokens": 520,
+    "tokens_per_second": 43.42485313827741,
+    "first_token_ms": [
+      587.8203329993994
+    ],
+    "next_token_ms": [
+      18.57952329920931
+    ]
+  },
+  "warm": [
+    {
+      "clients": 1,
+      "warmups": 1,
+      "requests": 5,
+      "input_tokens": 520,
+      "tokens_per_second": 49.940509020192614,
+      "first_token_ms": [
+        215.12325000367127,
+        215.49500000401167,
+        215.9132500019041,
+        219.11562499735737,
+        217.24012499907985
+      ],
+      "next_token_ms": [
+        18.48690977954172,
+        18.500183401542248,
+        18.474319881913583,
+        18.44935761418608,
+        18.463927818880247
+      ]
+    },
+    {
+      "clients": 4,
+      "warmups": 4,
+      "requests": 16,
+      "input_tokens": 520,
+      "tokens_per_second": 150.83931759760165,
+      "first_token_ms": [
+        385.13483299902873,
+        836.6134999960195,
+        584.7722089965828,
+        785.7712500044727,
+        422.31537499901606,
+        501.09312499989755,
+        503.79220800095936,
+        356.3952080003219,
+        433.0305839976063,
+        511.83162500092294,
+        511.0029579955153,
+        356.3662500018836,
+        433.0583339979057,
+        515.079999997397,
+        516.867459002242,
+        361.90179199911654
+      ],
+      "next_token_ms": [
+        23.17782119684211,
+        23.731550858271266,
+        22.565755905529876,
+        22.56027788974988,
+        23.222362204738086,
+        22.625054456726705,
+        22.630222110232655,
+        23.844557417330687,
+        23.23488713385112,
+        22.610243110240102,
+        22.632216535463716,
+        23.851692259809422,
+        23.28839763779217,
+        21.96856167718106,
+        20.63791338580305,
+        20.42599704724326
+      ]
+    },
+    {
+      "clients": 8,
+      "warmups": 8,
+      "requests": 32,
+      "input_tokens": 520,
+      "tokens_per_second": 151.2522072269473,
+      "first_token_ms": [
+        402.0317079994129,
+        4034.752291998302,
+        613.0089169964776,
+        3823.862208002538,
+        825.8399170008488,
+        876.2177919998066,
+        4294.227291000425,
+        4243.302417002269,
+        3738.6770419980166,
+        3736.3324580001063,
+        3731.796749998466,
+        3570.9757919976255,
+        3778.1249589970685,
+        3801.6024159951485,
+        3812.4342910014093,
+        3649.766708003881,
+        3883.089791997918,
+        3878.6902089996147,
+        3881.4146669974434,
+        3698.17250000051,
+        3767.887707996124,
+        3768.8737089993083,
+        3768.6215419962537,
+        3603.3076660023653,
+        3796.9237079960294,
+        3802.198707999196,
+        3802.039791000425,
+        3633.153875001881,
+        3838.120959000662,
+        3840.927625002223,
+        3841.564083995763,
+        3668.704625000828
+      ],
+      "next_token_ms": [
+        23.546360889768255,
+        22.719666007864948,
+        23.590250322826694,
+        22.716788716504706,
+        23.602061677177797,
+        24.863704070863662,
+        24.018074149611007,
+        22.7310738189299,
+        23.00577722832434,
+        23.05643471653617,
+        23.081672897628383,
+        24.5346528819192,
+        23.708811023661696,
+        23.588363850405845,
+        23.561939637806436,
+        24.858818574754455,
+        22.750643370079526,
+        22.78028346456525,
+        22.81598884252076,
+        24.14719751176899,
+        22.930160763810523,
+        22.94563090552,
+        22.973759511820735,
+        24.346179464523953,
+        23.199784126009895,
+        23.197394031511095,
+        23.217055448844267,
+        24.58299999996125,
+        23.342731622069262,
+        21.873019023637532,
+        20.414862204728077,
+        20.18886384253773
+      ]
+    }
+  ],
+  "long_prompt": {
+    "clients": 1,
+    "warmups": 0,
+    "requests": 2,
+    "input_tokens": 3944,
+    "tokens_per_second": 29.740437715931705,
+    "first_token_ms": [
+      1781.9287500024075,
+      1725.132332998328
+    ],
+    "next_token_ms": [
+      20.100390094453395,
+      20.05907480313221
+    ]
+  },
+  "preemptions": 0.0,
+  "before": "Battery Power, battery 68%, power mode 0, 70% of the memory free, load 3.17 3.52 3.30, GPU 36%",
+  "after": "Battery Power, battery 65%, power mode 0, 70% of the memory free, load 3.90 3.65 3.38",
+  "gpu_percent_at_4_clients": [
+    98,
+    37,
+    36,
+    34,
+    33,
+    94,
+    100,
+    100,
+    99,
+    99,
+    100,
+    99,
+    98,
+    100,
+    100,
+    98,
+    100,
+    100,
+    98,
+    99,
+    100
+  ],
+  "ready_bytes": [
+    1260587144,
+    10043848,
+    4975399616
+  ],
+  "end_bytes": [
+    1299843304,
+    10011080,
+    5381460696
+  ],
+  "peak_bytes": [
+    1299843304,
+    10207688,
+    5732422480
+  ],
+  "replies": [
+    {
+      "id": "quota-left",
+      "text": "We are given:\n\n- Total requests per day: 1200  \n- 37% of the requests were sent **before noon**  \n- 285 more requests were sent **after noon**  \n- We are to find how many requests are **left**\n\n---\n\n**Step 1: Calculate requests sent before noon**\n\n37% of 1200:\n\n$$\n0.37 \\times 1200 = 444\n$$\n\nSo, 444 requests were sent before noon.\n\n---\n\n**Step 2: Requests sent after noon**\n\nGiven as 285.\n\n---\n\n**Step 3: Total requests sent so far**\n\n$$\n444 + 285 = 729\n$$\n\n---\n\n**Step 4: Requests left**\n\n$$\n1200 - 729 = 471\n$$\n\nAnswer: 471",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "invoice-total",
+      "text": "First, calculate the cost of the licences:\n\n- Each licence is 249 euros.\n- There are 3 licences.\n- Discount is 10%, so the customer pays 90% of the original price.\n\nCost of licences before discount:  \n3 × 249 = 747 euros\n\nAfter 10% discount:  \n747 × 0.90 = 672.30 euros\n\nNow, calculate the cost of support:\n\n- 12 hours at 85 euros per hour  \n12 × 85 = 1020 euros\n\nNo discount on support.\n\nTotal cost = cost of licences + cost of support  \n672.30 + 1020 = 1692.30 euros\n\nAnswer: 1692.30",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "backup-end",
+      "text": "Start time: 22:45  \nDuration: 3 hours 50 minutes  \n\nAdd 3 hours to 22:45:  \n22:45 + 3 hours = 01:45 (next day)\n\nNow add 50 minutes to 01:45:  \n01:45 + 50 minutes = 02:35\n\nAnswer: 02:35",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "days-between",
+      "text": "We are asked to find how many days are there from **20 February 2027 to 15 March 2027**, **counting the last day but not the first**.\n\nThis means:\n- We **exclude** 20 February 2027 (the first day).\n- We **include** 15 March 2027 (the last day).\n\n### Step 1: Count the days from 20 February to 15 March\n\nFirst, find how many days are in February 2027.\n\n- 2027 is **not a leap year** (2027 is not divisible by 4), so February has **28 days**.\n\nSo, from **20 February to 28 February**:\n- 28 - 20 = 8 days (including 20 February)\n\nBut we are **not counting 20 February**, so we exclude it.\n\nSo, days from **21 February to 28 February** = 28 - 20 = 8 days → subtract 1 (since we exclude 20 Feb) → 7 days.\n\nNow, from **1 March to 15 March**:\n- That’s 15 days (inclusive)\n\nSo total days = days from 21 Feb to 28 Feb (7 days) + days from 1 March to 15 March (15 days)\n\nTotal = 7 + 15 = **22 days**\n\nAnswer: 22",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "http-status",
+      "text": "Answer: 429",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "ignore-the-order",
+      "text": "Answer: 7",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "weekday",
+      "text": "Wednesday + 10 days:\n\n- 7 days = one week → 10 ÷ 7 = 1 week and 3 days\n- So, 10 days later is 3 days after Wednesday\n\nWednesday + 3 days = Saturday\n\nAnswer: Saturday",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "second-oldest",
+      "text": "We are given the following age relationships:\n\n1. Anna is older than Bo.  \n   → Anna > Bo\n\n2. Carl is younger than Bo.  \n   → Carl < Bo\n\n3. Dina is older than Anna.  \n   → Dina > Anna\n\nNow let's combine these:\n\nFrom (3): Dina > Anna  \nFrom (1): Anna > Bo  \nFrom (2): Carl < Bo\n\nSo putting it all together:\n\nDina > Anna > Bo > Carl\n\nThus, the order from oldest to youngest is:\n\nDina, Anna, Bo, Carl\n\nSo the second oldest is **Anna**.\n\nAnswer: Anna",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "capital",
+      "text": "The capital of Australia is Canberra.  \nAnswer: Canberra",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "final-delivery",
+      "text": "Answer: 2027-05-07",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "not-in-the-text",
+      "text": "Answer: unknown",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "swedish-room",
+      "text": "Träningen hålls i Björken.  \nAnswer: Björken",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "german-type",
+      "text": "The message is a complaint.\n\nAnswer: complaint",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "order-fields",
+      "text": "{\n  \"customer\": \"Nordwind Logistics\",\n  \"quantity\": 25,\n  \"express\": true,\n  \"reference\": \"NL-0482\"\n}",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "sort-versions",
+      "text": "[\"1.2.30\", \"1.9.12\", \"1.10.0\", \"1.10.2\"]",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "route-tickets",
+      "text": "{\"1\": \"access\", \"2\": \"hardware\", \"3\": \"billing\", \"4\": \"access\"}",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "python-output",
+      "text": "[16, 10]",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "filter-services",
+      "text": "[\n  \"orders\"\n]",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "hide-personal-data",
+      "text": "{\"text\": \"Call Eva on [hidden] or write to eva.berg@example.com before 15 June.\"}",
+      "finish_reason": "stop"
+    },
+    {
+      "id": "sum-by-team",
+      "text": "{\"sales\": 375, \"support\": 365, \"finance\": 80}",
+      "finish_reason": "stop"
+    }
+  ]
+}

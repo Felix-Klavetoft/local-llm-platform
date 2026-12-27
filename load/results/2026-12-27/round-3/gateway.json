@@ -1,0 +1,129 @@
+{
+  "model": "qwen3-4b-2507-4bit-1",
+  "commit": "71003260af9aaa1c4975bf402206d70a9ac2d28a",
+  "started": "2026-12-27T11:49:19Z",
+  "hardware": "Apple M5 Pro, 24 GB, macOS 27.2.1",
+  "versions": "k6 v2.4.0 (commit/devel, go1.27.4, darwin/arm64)",
+  "limits": "keys: the platform may run 4 chats at once and let 4 more wait",
+  "before": "Battery Power, battery 49%, power mode 0, 63% of the memory free, load 3.60 3.54 3.57",
+  "after": "Battery Power, battery 47%, power mode 0, 59% of the memory free, load 3.29 3.43 3.51",
+  "steps": [
+    {
+      "target": "relay",
+      "clients": 1,
+      "seconds": 14.171681000000001,
+      "complete": 20,
+      "platform_full": 0,
+      "other": 0,
+      "answer_tokens": 1247,
+      "whole_answer_ms": {
+        "med": 312.193,
+        "p(95)": 2238.937599999999,
+        "max": 3851.137,
+        "count": 20
+      },
+      "logged": null
+    },
+    {
+      "target": "gateway",
+      "clients": 1,
+      "seconds": 15.181721,
+      "complete": 20,
+      "platform_full": 0,
+      "other": 0,
+      "answer_tokens": 1247,
+      "whole_answer_ms": {
+        "med": 379.341,
+        "p(95)": 2228.8986999999984,
+        "max": 3860.48,
+        "count": 20
+      },
+      "logged": {
+        "first_piece_ms": 64.63627049743081,
+        "first_piece_95_ms": 71.85322114601149,
+        "last_piece_ms": 317.1814169982099
+      }
+    },
+    {
+      "target": "relay",
+      "clients": 4,
+      "seconds": 11.948103,
+      "complete": 40,
+      "platform_full": 0,
+      "other": 0,
+      "answer_tokens": 2689,
+      "whole_answer_ms": {
+        "med": 450.5725,
+        "p(95)": 2926.2477499999945,
+        "max": 6636.697,
+        "count": 40
+      },
+      "logged": null
+    },
+    {
+      "target": "gateway",
+      "clients": 4,
+      "seconds": 12.595847,
+      "complete": 40,
+      "platform_full": 0,
+      "other": 0,
+      "answer_tokens": 2693,
+      "whole_answer_ms": {
+        "med": 505,
+        "p(95)": 2991.9580999999944,
+        "max": 6875.62,
+        "count": 40
+      },
+      "logged": {
+        "first_piece_ms": 92.11329149911762,
+        "first_piece_95_ms": 143.2550847493985,
+        "last_piece_ms": 445.36764599979506
+      }
+    },
+    {
+      "target": "gateway",
+      "clients": 8,
+      "seconds": 17.103912,
+      "complete": 60,
+      "platform_full": 0,
+      "other": 0,
+      "answer_tokens": 3849,
+      "whole_answer_ms": {
+        "med": 1610.6055000000001,
+        "p(95)": 4572.620099999998,
+        "max": 7562.924,
+        "count": 60
+      },
+      "logged": {
+        "first_piece_ms": 1129.680041995016,
+        "first_piece_95_ms": 2415.6066514507966,
+        "last_piece_ms": 1552.0085624993953
+      }
+    },
+    {
+      "target": "gateway",
+      "clients": 12,
+      "seconds": 15.504964,
+      "complete": 45,
+      "platform_full": 15,
+      "other": 0,
+      "answer_tokens": 3261,
+      "whole_answer_ms": {
+        "med": 1891.302,
+        "p(95)": 3851.7063999999996,
+        "max": 7123.548,
+        "count": 45
+      },
+      "logged": {
+        "first_piece_ms": 871.2794579987531,
+        "first_piece_95_ms": 2334.908266604179,
+        "last_piece_ms": 1829.7265000001062
+      }
+    }
+  ],
+  "usage_log": {
+    "complete": 165,
+    "rows": 165,
+    "answer_tokens": 11050
+  }
+}
