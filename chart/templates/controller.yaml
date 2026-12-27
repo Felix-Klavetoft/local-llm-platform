@@ -1,0 +1,106 @@
+{{- $requests := .Values.controller.requests | toJson }}
+{{- $metricsPort := 9102 }}
+{{- range $number, $request := .Values.controller.requests }}
+{{- $longest := float64 $request.longest_step_seconds }}
+{{- $questions := mulf 10 $request.total.after_seconds }}
+{{- if or (le $longest (float64 $request.step_seconds)) (lt $longest (addf $request.last_step_seconds $questions)) }}
+{{- fail (printf "controller.requests.%s: longest_step_seconds has to be longer than step_seconds, and than last_step_seconds with 10 times total.after_seconds" $number) }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: release-controller
+spec:
+  selector:
+    app.kubernetes.io/name: release-controller
+  ports:
+    - port: {{ $metricsPort }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: release-requests
+data:
+  requests.json: {{ $requests | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: release-controller
+  labels:
+    app.kubernetes.io/name: release-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: release-controller
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: release-controller
+      annotations:
+        local-llm-platform/model-key-version: {{ .Values.gateway.modelKeyVersion | quote }}
+        local-llm-platform/requests: {{ $requests | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: prepare
+          image: {{ .Values.gateway.image }}
+          command: [python, -m, local_llm_platform.keys, prepare]
+          resources: {{ toJson .Values.controller.resources }}
+          securityContext:
+            {{- include "locked-down" . | nindent 12 }}
+          env:
+            {{- include "database-sign-in" "postgres" | nindent 12 }}
+            - name: CONTROLLER_ROLE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: controller-password, key: POSTGRES_PASSWORD}
+      containers:
+        - name: controller
+          image: {{ .Values.gateway.image }}
+          command: [python, -m, local_llm_platform.controller]
+          resources: {{ toJson .Values.controller.resources }}
+          securityContext:
+            {{- include "locked-down" . | nindent 12 }}
+          env:
+            {{- include "database-sign-in" "controller" | nindent 12 }}
+            - name: GATEWAY_MODEL_KEY
+              valueFrom:
+                secretKeyRef: {name: model-key, key: GATEWAY_MODEL_KEY}
+            {{- range $name, $value := dict
+              "GATEWAY_MODEL_URL" .Values.gateway.settings.GATEWAY_MODEL_URL
+              "GATEWAY_MODEL_NAME" .Values.gateway.settings.GATEWAY_MODEL_NAME
+              "CONTROLLER_PROMETHEUS_URL" "http://prometheus:9090"
+              "CONTROLLER_REQUESTS" "/etc/releases/requests.json"
+              "CONTROLLER_METRICS_HOST" "0.0.0.0"
+              "CONTROLLER_METRICS_PORT" (toString $metricsPort)
+            }}
+            - {name: {{ $name }}, value: {{ $value | quote }}}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: {{ $metricsPort }}
+          readinessProbe:
+            httpGet: {path: /metrics, port: metrics}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /metrics, port: metrics}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - {name: requests, mountPath: /etc/releases/requests.json, subPath: requests.json}
+      volumes:
+        - name: requests
+          configMap: {name: release-requests}

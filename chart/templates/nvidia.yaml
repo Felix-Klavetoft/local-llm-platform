@@ -1,0 +1,86 @@
+{{- if .Values.nvidia.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  labels:
+    app.kubernetes.io/name: vllm
+spec:
+  replicas: {{ .Values.nvidia.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vllm
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm
+      annotations:
+        local-llm-platform/model-key-version: {{ .Values.gateway.modelKeyVersion | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 2000
+        runAsGroup: 0
+        fsGroup: 2000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vllm
+          image: {{ .Values.nvidia.vllmImage | quote }}
+          args:
+            - /model
+            - {{ printf "--served-model-name=%s" .Values.nvidia.modelName | quote }}
+            - --port=8000
+            - --max-model-len=4096
+            - --max-num-seqs=4
+            - --gpu-memory-utilization=0.9
+            - --no-enable-prefix-caching
+            - --disable-uvicorn-access-log
+          resources: {{ toJson .Values.nvidia.resources }}
+          securityContext:
+            {{- include "locked-down" . | nindent 12 }}
+          env:
+            - name: VLLM_API_KEY
+              valueFrom:
+                secretKeyRef: {name: model-key, key: GATEWAY_MODEL_KEY}
+            {{- range $name, $value := dict
+              "HOME" "/tmp"
+              "HF_HUB_OFFLINE" "1"
+              "HF_HUB_DISABLE_TELEMETRY" "1"
+              "VLLM_NO_USAGE_STATS" "1"
+            }}
+            - {name: {{ $name }}, value: {{ $value | quote }}}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8000
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - {name: model, mountPath: /model, readOnly: true}
+            - {name: temporary, mountPath: /tmp}
+            - {name: shared-memory, mountPath: /dev/shm}
+      volumes:
+        - name: model
+          persistentVolumeClaim: {claimName: {{ .Values.nvidia.modelVolumeClaim | quote }}, readOnly: true}
+        - name: temporary
+          emptyDir: {}
+        - name: shared-memory
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+{{- end }}
