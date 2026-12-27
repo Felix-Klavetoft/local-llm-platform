@@ -593,7 +593,7 @@ def test_no_request_gets_in_when_the_database_goes_away_before_the_reservation(
 ) -> None:
     team = f"unreserved-{down}"
     key = database.new_team(team)
-    with ThreadPoolExecutor() as threads:
+    with ThreadPoolExecutor(12) as threads:
         asked = [
             threads.submit(post, client, key, "uncounted") for client in gateways * 6
         ]

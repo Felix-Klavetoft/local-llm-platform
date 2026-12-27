@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   integration:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       INTEGRATION_CONTAINER: local-llm-platform-${{ github.run_id }}-${{ github.run_attempt }}
@@ -46,7 +46,7 @@ jobs:
           podman ps --all --filter "name=$INTEGRATION_CONTAINER"
   cluster:
     name: install and upgrade in a cluster
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       CLUSTER_NAME: local-llm-platform-ci

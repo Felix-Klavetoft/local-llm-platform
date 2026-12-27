@@ -21,7 +21,7 @@ jobs:
   scan:
     name: build and scan the image
     if: github.event_name == 'pull_request'
-    runs-on: &runner ubuntu-latest
+    runs-on: &runner ubuntu-24.04
     timeout-minutes: 10
     steps:
       - &checkout
