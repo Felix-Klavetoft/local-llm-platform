@@ -1,0 +1,67 @@
+groups:
+  - name: platform
+    rules:
+      - alert: Errors
+        expr: |
+          sum(rate(llm_gateway_requests_total{result=~"internal_error|keys_unavailable|model_timeout|model_unavailable|platform_full|quotas_unavailable"}[5m]))
+            / sum(rate(llm_gateway_requests_total{result=~"complete|internal_error|keys_unavailable|model_timeout|model_unavailable|platform_full|quotas_unavailable"}[5m]))
+            > 0.05
+        for: 1m
+        annotations:
+          summary: More than about 5% of the requests failed because of the platform.
+      - alert: SlowFirstText
+        expr: |
+          1 - sum by (version) (rate(llm_gateway_first_text_seconds_bucket{le="2.0"}[5m]))
+            / sum by (version) (rate(llm_gateway_first_text_seconds_count[5m]))
+            > 0.05
+        for: 1m
+        annotations:
+          summary: More than about 5% of the streamed answers took over 2 seconds to show text.
+      - alert: SlowChats
+        expr: |
+          1 - sum by (version) (rate(llm_gateway_chat_seconds_bucket{le="60.0"}[5m]))
+            / sum by (version) (rate(llm_gateway_chat_seconds_count[5m]))
+            > 0.05
+        for: 1m
+        annotations:
+          summary: More than about 5% of the chats took over 60 seconds.
+      - alert: QueueFull
+        expr: max(llm_platform_waiting_chats) >= max(llm_platform_waiting_chats_limit)
+        for: 1m
+        annotations:
+          summary: The platform's queue is full, so new chats are refused.
+      - alert: ModelDown
+        expr: up{job="model"} == 0 or absent(up{job="model"})
+        for: 1m
+        annotations:
+          summary: The model does not answer through the relay on the Mac.
+      - alert: MeasurementMissing
+        expr: up{job="gateway"} == 0 or absent(up{job="gateway"})
+        for: 1m
+        labels:
+          measurement: gateway
+        annotations:
+          summary: A gateway shows no metrics.
+      - alert: MeasurementMissing
+        expr: up{job="gateway"} == 1 unless on (instance) llm_platform_waiting_chats
+        for: 1m
+        labels:
+          measurement: chats on the platform
+        annotations:
+          summary: A gateway cannot count the platform's chats in the database.
+      - alert: MeasurementMissing
+        expr: absent(mac_gpu_busy_seconds_total)
+        for: 1m
+        labels:
+          measurement: GPU of the Mac
+        annotations:
+          summary: There is no reading of the Mac's GPU.
+      - alert: ReleaseControllerDown
+        expr: up{job="release-controller"} == 0 or absent(up{job="release-controller"})
+        for: 1m
+        annotations:
+          summary: The release controller shows no metrics, so no release goes on.
+      - alert: ReleaseStopped
+        expr: llm_release_stopped == 1
+        annotations:
+          summary: "The release of {{ $labels.version }} was stopped: {{ $labels.reason }}."

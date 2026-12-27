@@ -1,0 +1,114 @@
+{{- $secondsToLeaveTraffic := 5 }}
+{{- $secondsToSettle := 25 }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: gateway
+  ports:
+    - port: 80
+      targetPort: http
+      nodePort: {{ .Values.gateway.nodePort }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+spec:
+  type: NodePort
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: gateway
+  ports:
+    - port: 80
+      targetPort: orders
+      nodePort: {{ .Values.gateway.ordersNodePort }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/name: gateway
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateway
+      annotations:
+        local-llm-platform/model-key-version: {{ .Values.gateway.modelKeyVersion | quote }}
+        local-llm-platform/supervisor-key-version: {{ .Values.gateway.supervisorKeyVersion | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      dnsConfig:
+        options:
+          - {name: timeout, value: "1"}
+          - {name: attempts, value: "4"}
+      terminationGracePeriodSeconds: {{ add .Values.gateway.settings.GATEWAY_MAX_SECONDS $secondsToLeaveTraffic $secondsToSettle }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: prepare
+          command: [python, -m, local_llm_platform.keys, prepare]
+          {{- include "gateway-container" . | nindent 10 }}
+          env:
+            {{- include "database-sign-in" "postgres" | nindent 12 }}
+            - name: GATEWAY_ROLE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: gateway-password, key: POSTGRES_PASSWORD}
+      containers:
+        - name: gateway
+          {{- include "gateway-container" . | nindent 10 }}
+          env:
+            {{- include "database-sign-in" "gateway" | nindent 12 }}
+            - name: UVICORN_TIMEOUT_LAME_DUCK
+              value: {{ $secondsToLeaveTraffic | quote }}
+            - name: GATEWAY_MODEL_KEY
+              valueFrom:
+                secretKeyRef: {name: model-key, key: GATEWAY_MODEL_KEY}
+            - name: GATEWAY_SUPERVISOR_KEY
+              valueFrom:
+                secretKeyRef: {name: supervisor-key, key: GATEWAY_SUPERVISOR_KEY}
+            {{- range $name, $value := .Values.gateway.settings }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: metrics
+              containerPort: {{ .Values.gateway.settings.GATEWAY_METRICS_PORT }}
+            - name: orders
+              containerPort: {{ .Values.gateway.settings.GATEWAY_ORDERS_PORT }}
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 6
+            failureThreshold: 450
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            terminationGracePeriodSeconds: 10

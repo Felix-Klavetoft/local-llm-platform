@@ -1,0 +1,148 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["gateway", "controller", "postgres", "prometheus", "grafana", "nvidia"],
+  "properties": {
+    "global": {"type": "object"},
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "replicas", "nodePort", "ordersNodePort", "modelAddress", "modelPort", "settings", "resources"],
+      "properties": {
+        "image": {"type": "string", "minLength": 1},
+        "replicas": {"type": "integer", "minimum": 0},
+        "nodePort": {"type": "integer"},
+        "ordersNodePort": {"type": "integer"},
+        "modelKeyVersion": {"type": "string"},
+        "supervisorKeyVersion": {"type": "string"},
+        "modelAddress": {"type": "string", "pattern": "^[0-9]+([.][0-9]+){3}$"},
+        "modelPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "settings": {
+          "type": "object",
+          "required": ["GATEWAY_MODEL_URL", "GATEWAY_MODEL_NAME", "GATEWAY_MAX_SECONDS", "GATEWAY_METRICS_HOST", "GATEWAY_METRICS_PORT", "GATEWAY_ORDERS_HOST", "GATEWAY_ORDERS_PORT"],
+          "propertyNames": {
+            "pattern": "^GATEWAY_[A-Z_]+$",
+            "not": {"enum": ["GATEWAY_MODEL_KEY", "GATEWAY_SUPERVISOR_KEY", "GATEWAY_DATABASE_URL", "GATEWAY_ROLE_PASSWORD"]}
+          },
+          "properties": {
+            "GATEWAY_MODEL_URL": {
+              "type": "string",
+              "maxLength": 2083,
+              "not": {"pattern": "^[a-z]+://([^/]*[.])?0x[0-9a-f]*([:/]|$)"},
+              "allOf": [
+                {"pattern": "^https?://[a-z0-9.-]+(:[1-9][0-9]{0,4})?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$"},
+                {"pattern": "^[a-z]+://(([a-z0-9]+(-[a-z0-9]+)*[.])*([0-9]*[a-z][a-z0-9]*(-[a-z0-9]+)*|[0-9]+(-[a-z0-9]+)+)|((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))([:/]|$)"},
+                {"pattern": "^[a-z]+://[^:/]+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/|$)"}
+              ]
+            },
+            "GATEWAY_MAX_SECONDS": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+            "GATEWAY_METRICS_PORT": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+            "GATEWAY_ORDERS_PORT": {"type": "string", "pattern": "^[1-9][0-9]*$"}
+          },
+          "additionalProperties": {"type": "string"}
+        },
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "controller": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "resources"],
+      "properties": {
+        "requests": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[1-9][0-9]{0,8}$"},
+          "additionalProperties": {"$ref": "#/definitions/releaseRequest"}
+        },
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "postgres": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "storage", "resources"],
+      "properties": {
+        "image": {"type": "string", "pattern": "@sha256:[0-9a-f]{64}$"},
+        "storage": {"type": "string"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "prometheus": {"$ref": "#/definitions/monitoring"},
+    "grafana": {"$ref": "#/definitions/monitoring"},
+    "nvidia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "replicas", "vllmImage", "modelName", "modelVolumeClaim", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "replicas": {"type": "integer", "minimum": 0},
+        "vllmImage": {"type": "string", "pattern": "@sha256:[0-9a-f]{64}$"},
+        "modelName": {"type": "string", "minLength": 1},
+        "modelVolumeClaim": {"type": "string", "minLength": 1},
+        "resources": {
+          "allOf": [
+            {"$ref": "#/definitions/resources"},
+            {"properties": {"limits": {"required": ["nvidia.com/gpu"]}}}
+          ]
+        }
+      }
+    }
+  },
+  "definitions": {
+    "releaseRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "failed", "first_text", "total", "chats_per_step", "step_seconds", "last_step_seconds", "longest_step_seconds", "start_seconds", "missing_seconds"],
+      "properties": {
+        "version": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"},
+        "failed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["most_percent", "most_above_others_percent"],
+          "properties": {
+            "most_percent": {"$ref": "#/definitions/percent"},
+            "most_above_others_percent": {"$ref": "#/definitions/percent"}
+          }
+        },
+        "first_text": {"$ref": "#/definitions/slowLimit"},
+        "total": {"$ref": "#/definitions/slowLimit"},
+        "chats_per_step": {"type": "integer", "minimum": 100},
+        "step_seconds": {"$ref": "#/definitions/seconds"},
+        "last_step_seconds": {"$ref": "#/definitions/seconds"},
+        "longest_step_seconds": {"$ref": "#/definitions/seconds"},
+        "start_seconds": {"$ref": "#/definitions/seconds"},
+        "missing_seconds": {"$ref": "#/definitions/seconds"}
+      }
+    },
+    "slowLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["after_seconds", "most_percent", "most_above_others_percent"],
+      "properties": {
+        "after_seconds": {"enum": [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1800]},
+        "most_percent": {"$ref": "#/definitions/percent"},
+        "most_above_others_percent": {"$ref": "#/definitions/percent"}
+      }
+    },
+    "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+    "seconds": {"type": "integer", "minimum": 1},
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "resources"],
+      "properties": {
+        "image": {"type": "string", "pattern": "@sha256:[0-9a-f]{64}$"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {"type": "object", "required": ["cpu", "memory"]},
+        "limits": {"type": "object", "required": ["cpu", "memory"]}
+      }
+    }
+  }
+}

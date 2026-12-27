@@ -1,0 +1,50 @@
+gateway:
+  image: ""
+  replicas: 2
+  nodePort: 30080
+  ordersNodePort: 30081
+  modelKeyVersion: ""
+  supervisorKeyVersion: ""
+  modelAddress: ""
+  modelPort: 8100
+  settings:
+    GATEWAY_MODEL_URL: http://host.docker.internal:8100
+    GATEWAY_MODEL_NAME: mlx-community/Qwen3-4B-Instruct-2507-4bit
+    GATEWAY_MAX_SECONDS: "120"
+    GATEWAY_METRICS_HOST: 0.0.0.0
+    GATEWAY_METRICS_PORT: "9100"
+    GATEWAY_ORDERS_HOST: 0.0.0.0
+    GATEWAY_ORDERS_PORT: "9101"
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "1", memory: 256Mi}
+controller:
+  requests: {}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: "1", memory: 128Mi}
+postgres:
+  image: docker.io/library/postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+  storage: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "1", memory: 256Mi}
+prometheus:
+  image: docker.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: "1", memory: 256Mi}
+grafana:
+  image: docker.io/grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {cpu: "1", memory: 384Mi}
+nvidia:
+  enabled: false
+  replicas: 1
+  vllmImage: docker.io/vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
+  modelName: Qwen/Qwen3-4B-Instruct-2507
+  modelVolumeClaim: vllm-model
+  resources:
+    requests: {cpu: "2", memory: 12Gi}
+    limits: {cpu: "4", memory: 16Gi, nvidia.com/gpu: 1}

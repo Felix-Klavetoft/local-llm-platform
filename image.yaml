@@ -1,0 +1,2 @@
+gateway:
+  image: ghcr.io/felix-klavetoft/local-llm-platform/gateway:e522810861e87aed207c97055cb2651e77293d1b@sha256:5470544d19942e0d3ae2efc9413471d08e361d435614b2332a9dbd7660dea441
