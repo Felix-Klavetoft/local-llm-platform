@@ -1,0 +1,92 @@
+{
+  "first": "qwen3-4b-2507-4bit-1",
+  "versions": {
+    "qwen3-4b-2507-4bit-1": {
+      "repository": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "files": [
+        {"name": ".gitattributes", "checksum": "52373fe24473b1aa44333d318f578ae6bf04b49b"},
+        {"name": "README.md", "checksum": "371d88e9e3f85edb72629352f2c2addbe9c79ef4"},
+        {"name": "added_tokens.json", "checksum": "b54f9135e44c1e81047e8d05cb027af8bc039eed"},
+        {"name": "chat_template.jinja", "checksum": "a18870ad4ba26ac6c43758fc506c1bb6ff206bb4"},
+        {"name": "config.json", "checksum": "ce8b8eccd1cdf6d8a30767f58e8ff858dd15eab5"},
+        {"name": "generation_config.json", "checksum": "432531a002c181a19de338313d2375e9d7494d7e"},
+        {"name": "merges.txt", "checksum": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"},
+        {"name": "model.safetensors", "checksum": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f"},
+        {"name": "model.safetensors.index.json", "checksum": "4741a210f9920c2949ca73bbb2a7ce9583e7fd83"},
+        {"name": "special_tokens_map.json", "checksum": "ac23c0aaa2434523c494330aeb79c58395378103"},
+        {"name": "tokenizer.json", "checksum": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"},
+        {"name": "tokenizer_config.json", "checksum": "474bbcd82077828bdec32b8dbc1826cdff2a792a"},
+        {"name": "vocab.json", "checksum": "4783fe10ac3adce15ac8f358ef5462739852c569"}
+      ],
+      "engine": {
+        "vllm": "0.35.0+cpu",
+        "vllm_metal": "0.35.0"
+      },
+      "settings": {
+        "max_model_len": 4096,
+        "max_num_seqs": 4,
+        "max_num_batched_tokens": 256,
+        "kv_cache_memory_bytes": 671088640
+      }
+    },
+    "qwen3-4b-2507-4bit-2": {
+      "repository": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "files": [
+        {"name": ".gitattributes", "checksum": "52373fe24473b1aa44333d318f578ae6bf04b49b"},
+        {"name": "README.md", "checksum": "371d88e9e3f85edb72629352f2c2addbe9c79ef4"},
+        {"name": "added_tokens.json", "checksum": "b54f9135e44c1e81047e8d05cb027af8bc039eed"},
+        {"name": "chat_template.jinja", "checksum": "a18870ad4ba26ac6c43758fc506c1bb6ff206bb4"},
+        {"name": "config.json", "checksum": "ce8b8eccd1cdf6d8a30767f58e8ff858dd15eab5"},
+        {"name": "generation_config.json", "checksum": "432531a002c181a19de338313d2375e9d7494d7e"},
+        {"name": "merges.txt", "checksum": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"},
+        {"name": "model.safetensors", "checksum": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f"},
+        {"name": "model.safetensors.index.json", "checksum": "4741a210f9920c2949ca73bbb2a7ce9583e7fd83"},
+        {"name": "special_tokens_map.json", "checksum": "ac23c0aaa2434523c494330aeb79c58395378103"},
+        {"name": "tokenizer.json", "checksum": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"},
+        {"name": "tokenizer_config.json", "checksum": "474bbcd82077828bdec32b8dbc1826cdff2a792a"},
+        {"name": "vocab.json", "checksum": "4783fe10ac3adce15ac8f358ef5462739852c569"}
+      ],
+      "engine": {
+        "vllm": "0.35.0+cpu",
+        "vllm_metal": "0.35.0"
+      },
+      "settings": {
+        "max_model_len": 4096,
+        "max_num_seqs": 4,
+        "max_num_batched_tokens": 512,
+        "kv_cache_memory_bytes": 671088640
+      }
+    },
+    "qwen3-4b-2507-4bit-dwq-1": {
+      "repository": "mlx-community/Qwen3-4B-Instruct-2507-4bit-DWQ-2510",
+      "revision": "c073725c8ac051eabad9d64f4dcd3019d1072559",
+      "files": [
+        {"name": ".gitattributes", "checksum": "52373fe24473b1aa44333d318f578ae6bf04b49b"},
+        {"name": "README.md", "checksum": "5006e76eb491425a593bb9161a873f2eff89ff3d"},
+        {"name": "added_tokens.json", "checksum": "b54f9135e44c1e81047e8d05cb027af8bc039eed"},
+        {"name": "chat_template.jinja", "checksum": "70adff8a08fb31e0636f618564838d4bf3c05286"},
+        {"name": "config.json", "checksum": "c012a4e01ed595a45c30654e9c72b76beb721ad1"},
+        {"name": "generation_config.json", "checksum": "432531a002c181a19de338313d2375e9d7494d7e"},
+        {"name": "merges.txt", "checksum": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"},
+        {"name": "model.safetensors", "checksum": "bf7129c6518c5743080e687855a6ae4a4fb307de5d6239a18527d270dd960f69"},
+        {"name": "model.safetensors.index.json", "checksum": "4741a210f9920c2949ca73bbb2a7ce9583e7fd83"},
+        {"name": "special_tokens_map.json", "checksum": "ac23c0aaa2434523c494330aeb79c58395378103"},
+        {"name": "tokenizer.json", "checksum": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"},
+        {"name": "tokenizer_config.json", "checksum": "c9fc12215bad2b9d91ad3289720ddf9839515072"},
+        {"name": "vocab.json", "checksum": "4783fe10ac3adce15ac8f358ef5462739852c569"}
+      ],
+      "engine": {
+        "vllm": "0.35.0+cpu",
+        "vllm_metal": "0.35.0"
+      },
+      "settings": {
+        "max_model_len": 4096,
+        "max_num_seqs": 4,
+        "max_num_batched_tokens": 256,
+        "kv_cache_memory_bytes": 671088640
+      }
+    }
+  }
+}
