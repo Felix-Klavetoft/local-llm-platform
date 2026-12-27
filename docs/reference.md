@@ -309,7 +309,7 @@ The script puts a mark on the cluster when it makes it. `start` and `remove` lea
    scripts/cluster.sh follow
    ```
 
-   The command installs Argo CD and prints each change that it rolls out. If the repository is private, it also makes a read-only deploy key for this cluster and fetches each new image with your `gh` login, because the cluster has no login to the image registry. Leave it running. If you stop it, Argo CD still follows `deploy`, but a new image of a private repository does not reach the cluster until you run `follow` again. The old gateways answer until then.
+   The command downloads Argo CD's manifest, in up to five tries, installs Argo CD and prints each change that it rolls out. If the repository is private, it also makes a read-only deploy key for this cluster and fetches each new image with your `gh` login, because the cluster has no login to the image registry. Leave it running. If you stop it, Argo CD still follows `deploy`, but a new image of a private repository does not reach the cluster until you run `follow` again. The old gateways answer until then.
 
 3. End it when you want your own checkout back:
 
@@ -416,6 +416,8 @@ PYTHONPATH= uv run pytest integration --ignore integration/test_cluster.py
 ```
 PYTHONPATH= uv run pytest integration/test_cluster.py
 ```
+
+GitHub Actions runs all these tests with Podman 4.9.3 on Ubuntu 24.04. With Podman 5.7.0 on Ubuntu 26.04, the platform did not start in the cluster on 2026-12-27. The cause has not been found.
 
 The cluster is named after its port, `local-llm-platform-test-8080` unless you set `CLUSTER_PORT`, or has the name in `CLUSTER_NAME`. The cases first remove a cluster that `scripts/cluster.sh` made with that name, such as one that a killed run left. So have only one run at a time for each port.
 
