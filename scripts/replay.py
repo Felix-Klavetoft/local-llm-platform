@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+import argparse
+import asyncio
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
+lazy import fcntl
+
+import httpx2
+
+from local_llm_platform.gateway.model_server import LAST_DATA, read_chunk
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+CLUSTER = os.environ.get("CLUSTER_NAME", "local-llm-platform")
+STATE = Path.home() / ".local/state/local-llm-platform/clusters"
+KUBECTL = (
+    "kubectl",
+    f"--kubeconfig={STATE / CLUSTER}.kubeconfig",
+    "--namespace=local-llm-platform",
+)
+KEYS = (
+    "exec",
+    "deployment/gateway",
+    "--",
+    "python",
+    "-m",
+    "local_llm_platform.keys",
+)
+GET_REQUESTS = ("get", "configmap", "release-requests")
+REQUESTS_ONLY = r"--output=jsonpath={.data.requests\.json}"
+MANY = "999999999"
+USERS = 3
+QUESTIONS = (
+    "Name {} things that keep food cold.",
+    "Write one sentence about rain number {}.",
+    "Give tip number {} for packing a suitcase.",
+    "Say in a few words what {} plus one is.",
+)
+LONGEST_CHAT_SECONDS = 130
+TOTAL_SECONDS = (0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30)
+POLL_SECONDS = 2
+NOT_REPLAYED = "The release was not replayed. The error above says why."
+NOT_TAKEN_BACK = (
+    "The error above stopped the clean-up. Revoke the key {} and lower the limits of "
+    "the team {} by hand. docs/reference.md says how, under Replay a release."
+)
+FIND_TAKEN = """
+SELECT coalesce(
+    json_object_agg(number, CASE WHEN result IS NULL THEN request ->> 'version' END),
+    '{}'
+) FROM release_requests
+"""
+FIND_LIMITS = """
+SELECT requests_per_minute, tokens_per_day, concurrent_requests
+FROM teams WHERE name = '{}'
+"""
+SHOW = """
+SELECT CASE
+    WHEN result IS NULL THEN phase || ', with ' || candidate_share || '% of the chats'
+    ELSE concat_ws(', ', result, reason, detail)
+END, coalesce(result, '')
+FROM release, release_requests WHERE number = {}
+"""
+
+
+def output(
+    *command: str,
+    start_new_session: bool = False,
+    failed: str = NOT_REPLAYED,
+) -> str:
+    async def wait() -> tuple[int | None, bytes]:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=subprocess.PIPE,
+            start_new_session=start_new_session,
+        )
+        out, _ = await process.communicate()
+        return process.returncode, out
+
+    code, out = asyncio.run(wait())
+    if code != 0:
+        sys.exit(failed)
+    return out.decode().strip()
+
+
+def in_cluster(*command: str, failed: str = NOT_REPLAYED) -> str:
+    return output(*KUBECTL, *command, start_new_session=True, failed=failed)
+
+
+def query(sql: str) -> str:
+    psql = ("psql", "--username=postgres", "--no-psqlrc", "--tuples-only", "--no-align")
+    return in_cluster("exec", "postgres-0", "--", *psql, f"--command={sql}")
+
+
+@contextmanager
+def only_replay() -> Generator[None]:
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / "replay.lock").open("w") as lock:
+        if sys.platform != "win32":
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sys.exit(
+                    "A replay is already running on this computer. "
+                    "Start this one when it has ended.",
+                )
+        yield
+
+
+def next_number() -> int:
+    given = json.loads(in_cluster(*GET_REQUESTS, REQUESTS_ONLY))
+    taken = json.loads(query(FIND_TAKEN))
+    not_taken = {
+        number: request["version"]
+        for number, request in given.items()
+        if number not in taken
+    }
+    running = {number: version for number, version in taken.items() if version}
+    if not_ended := [*running.items(), *not_taken.items()]:
+        number, version = not_ended[0]
+        sys.exit(
+            f"Release {number} of {version} has not ended. "
+            "Start the replay again when it has.",
+        )
+    return max(map(int, taken), default=0) + 1
+
+
+def write_request(version: str, total_seconds: float) -> str:
+    few = {"most_percent": 5, "most_above_others_percent": 5}
+    request = {
+        "version": version,
+        "failed": {"most_percent": 2, "most_above_others_percent": 2},
+        "first_text": {"after_seconds": 1} | few,
+        "total": {"after_seconds": total_seconds} | few,
+        "chats_per_step": 100,
+        "step_seconds": 30,
+        "last_step_seconds": 60,
+        "longest_step_seconds": 600,
+        "start_seconds": 180,
+        "missing_seconds": 60,
+    }
+    return json.dumps(request)
+
+
+def chat(client: httpx2.Client, model: str, number: int) -> str:
+    question = QUESTIONS[number % len(QUESTIONS)].format(number)
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": question}],
+        "stream": True,
+        "temperature": 0,
+        "max_tokens": 20,
+    }
+    try:
+        answer = client.post("/v1/chat/completions", json=body)
+    except httpx2.HTTPError:
+        return "failed"
+    data = [
+        line.removeprefix(b"data:").strip()
+        for line in answer.content.splitlines()
+        if line.startswith(b"data:")
+    ]
+    has_error = any(read_chunk(each).error is not None for each in data)
+    return "whole" if data[-1:] == [LAST_DATA] and not has_error else "failed"
+
+
+def set_limits(
+    team: str,
+    limits: tuple[str, str, str],
+    failed: str = NOT_REPLAYED,
+) -> None:
+    requests, tokens, chats = limits
+    per_time = ("--requests-per-minute", requests, "--tokens-per-day", tokens)
+    chats_at_once = ("--concurrent-requests", chats)
+    in_cluster(*KEYS, "limit", team, *per_time, *chats_at_once, failed=failed)
+
+
+@contextmanager
+def temporary_key() -> Generator[str]:
+    team = f"replay-{secrets.token_hex(4)}"
+    key = in_cluster(*KEYS, "create", team)
+    key_id = key.split("-", 2)[1]
+    by_hand = NOT_TAKEN_BACK.format(key_id, team)
+    try:
+        requests, tokens, chats = query(FIND_LIMITS.format(team)).split("|")
+        try:
+            set_limits(team, (MANY, MANY, str(USERS)))
+            yield key
+        finally:
+            set_limits(team, (requests, tokens, chats), by_hand)
+    finally:
+        in_cluster(*KEYS, "revoke", key_id, failed=by_hand)
+
+
+@contextmanager
+def traffic(url: str, key: str) -> Generator[Counter[str]]:
+    answers: Counter[str] = Counter()
+    is_over = False
+
+    def ask_again_and_again(model: str, number: int) -> None:
+        while not is_over:
+            result = chat(client, model, number)
+            answers[result] += 1
+            number += USERS
+            if result == "failed":
+                time.sleep(1)
+
+    with (
+        httpx2.Client(
+            base_url=url,
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=LONGEST_CHAT_SECONDS,
+            trust_env=False,
+        ) as client,
+        ThreadPoolExecutor(USERS) as threads,
+    ):
+        [model] = client.get("/v1/models").raise_for_status().json()["data"]
+        for each in range(USERS):
+            threads.submit(ask_again_and_again, model["id"], each)
+        try:
+            yield answers
+        finally:
+            is_over = True
+
+
+def collect_signals() -> list[int]:
+    signals: list[int] = []
+    if sys.platform != "win32":
+        for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(each, lambda number, _: signals.append(number))
+    return signals
+
+
+def watch(number: int, version: str, signals: list[int]) -> str:
+    began = time.monotonic()
+    shown = ""
+    while not signals:
+        text, _, result = query(SHOW.format(number)).rpartition("|")
+        if text != shown:
+            seconds = time.monotonic() - began
+            sys.stdout.write(f"{seconds:4.0f} s  {version}: {text}\n")
+            sys.stdout.flush()
+            shown = text
+        if result:
+            return result
+        time.sleep(POLL_SECONDS)
+    return "interrupted"
+
+
+def run(arguments: argparse.Namespace) -> None:
+    number = next_number()
+    request = write_request(arguments.version, arguments.total_seconds)
+    submit = f"--set-json=controller.requests.{number}={request}"
+    started = output("scripts/cluster.sh", "start", *arguments.options, submit)
+    url = started.rpartition("ready on ")[2]
+    signals = collect_signals()
+    with temporary_key() as key, traffic(url, key) as answers:
+        result = watch(number, arguments.version, signals)
+    sys.stdout.write(
+        f"The users got {answers['whole']} whole answers and {answers['failed']} "
+        "errors.\n",
+    )
+    sys.exit(128 + signals[0] if signals else result != "released")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Release a pinned version in the local cluster while three users "
+        "ask it the same questions in the same order each time.",
+    )
+    parser.add_argument(
+        "--total-seconds",
+        type=float,
+        choices=TOTAL_SECONDS,
+        default=5,
+        help="stop the release when over 5%% of the answers take longer than this",
+    )
+    parser.add_argument("version", help="a name in versions.json")
+    parser.add_argument(
+        "options",
+        nargs=argparse.REMAINDER,
+        help="the options that you gave to scripts/cluster.sh start",
+    )
+    arguments = parser.parse_args()
+    with only_replay():
+        run(arguments)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(128 + signal.SIGINT)

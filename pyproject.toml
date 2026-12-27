@@ -31,6 +31,57 @@ dev = [
 [tool.pytest]
 testpaths = ["tests"]
 
+[tool.importlinter]
+root_packages = ["local_llm_platform", "tests"]
+
+[[tool.importlinter.contracts]]
+name = "import-linter finds no module or package directly under local_llm_platform without a layer, and no import from one layer to a layer above it"
+type = "layers"
+containers = ["local_llm_platform"]
+layers = ["controller", "gateway | model_side | quality", "keys", "releases"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "import-linter finds no module in model_side without a layer, and no import from one layer to a layer above it"
+type = "layers"
+containers = ["local_llm_platform.model_side"]
+layers = ["__main__", "supervisor", "relay | vllm", "copies", "generations | gpu | inside_vllm"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "import-linter finds no module directly under local_llm_platform.gateway without a layer, and no import from one layer to a layer above it"
+type = "layers"
+containers = ["local_llm_platform.gateway"]
+layers = ["app", "orders", "access | chat_page | completions", "metrics | slots", "chat | model_server", "errors | settings | side_port"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "import-linter finds no module directly under local_llm_platform.keys without a layer, and no import from one layer to a layer above it"
+type = "layers"
+containers = ["local_llm_platform.keys"]
+layers = ["__main__", "schema | store", "quotas"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "import-linter finds no module directly under local_llm_platform.quality without a layer, and no import from one layer to a layer above it"
+type = "layers"
+containers = ["local_llm_platform.quality"]
+layers = ["__main__", "approval", "grading"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "import-linter finds no module directly under local_llm_platform.controller without a layer, and no import from one layer to a layer above it"
+type = "layers"
+containers = ["local_llm_platform.controller"]
+layers = ["__main__", "steps", "metrics", "book", "measurements | model", "limits", "requests | settings"]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "import-linter finds no import of tests in local_llm_platform"
+type = "forbidden"
+source_modules = ["local_llm_platform"]
+forbidden_modules = ["tests"]
+
 [tool.pyright]
 typeCheckingMode = "strict"
 extraPaths = [".", "src"]
