@@ -1,0 +1,75 @@
+name: integration
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      INTEGRATION_CONTAINER: local-llm-platform-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - &podman
+        name: let rootless Podman find the user's session
+        run: |
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - &tools
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: 0.13.17
+      - name: run the cases against a real PostgreSQL
+        run: |
+          uv run --locked pytest -p no:cacheprovider --durations=0 integration --ignore=integration/test_cluster.py
+      - name: remove the container
+        if: always()
+        run: |
+          pkill -KILL -f -- "--name=$INTEGRATION_CONTAINER" || true
+          podman rm --force --volumes --ignore "$INTEGRATION_CONTAINER" "$INTEGRATION_CONTAINER-prometheus"
+          podman ps --all --filter "name=$INTEGRATION_CONTAINER"
+  cluster:
+    name: install and upgrade in a cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CLUSTER_NAME: local-llm-platform-ci
+      CLUSTER_PORT: 18080
+      KIND_EXPERIMENTAL_PROVIDER: podman
+    steps:
+      - *checkout
+      - *podman
+      - *tools
+      - name: install Helm
+        env:
+          HELM_ARCHIVE: helm-v4.3.3-linux-amd64.tar.gz
+          HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://get.helm.sh/$HELM_ARCHIVE"
+          echo "$HELM_SHA256  $HELM_ARCHIVE" | sha256sum --check
+          tar -xzf "$HELM_ARCHIVE" linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: run the cases against a real cluster
+        run: |
+          flock --close --timeout 600 "$XDG_RUNTIME_DIR/kind-cluster.lock" systemd-run --user --scope --quiet --property Delegate=yes uv run --locked pytest -p no:cacheprovider --durations=0 integration/test_cluster.py
+      - name: remove the cluster, unless another job has the lock and a cluster of its own
+        if: always()
+        run: |
+          flock --nonblock --close --conflict-exit-code 75 "$XDG_RUNTIME_DIR/kind-cluster.lock" scripts/cluster.sh remove || [[ $? =~ ^(69|75)$ ]]

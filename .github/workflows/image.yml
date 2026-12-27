@@ -1,0 +1,164 @@
+name: image
+
+on:
+  pull_request:
+  workflow_run:
+    workflows: [verify, integration]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event.workflow_run.head_sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  scan:
+    name: build and scan the image
+    if: github.event_name == 'pull_request'
+    runs-on: &runner ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - &podman
+        name: give Podman a storage and a login file of this job's own
+        run: |
+          podman unshare rm -rf "$RUNNER_TEMP/podman"
+          mkdir "$RUNNER_TEMP/podman"
+          run=/run/user/$(id -u)/image-$GITHUB_RUN_ID
+          echo "PODMAN_RUN=$run" >> "$GITHUB_ENV"
+          echo "PODMAN=podman --root $RUNNER_TEMP/podman/storage --runroot $run/build" >> "$GITHUB_ENV"
+          echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/podman/login.json" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+      - &build
+        name: build the image for ARM64
+        run: |
+          $PODMAN build --no-cache --layers=false --platform linux/arm64 --tag localhost/gateway \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$COMMIT" .
+          $PODMAN export --output "$RUNNER_TEMP/podman/files.tar" "$($PODMAN create --platform linux/arm64 localhost/gateway)"
+          scripts/check_arm64.py "$RUNNER_TEMP/podman/files.tar"
+      - &trivy
+        name: install Trivy
+        env:
+          TRIVY_ARCHIVE: trivy_0.77.0_Linux-64bit.tar.gz
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        run: |
+          cd "$RUNNER_TEMP/podman"
+          curl -fsSLO "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$TRIVY_ARCHIVE"
+          echo "$TRIVY_SHA256  $TRIVY_ARCHIVE" | sha256sum --check
+          tar -xzf "$TRIVY_ARCHIVE" trivy
+      - &findings
+        name: stop on a serious finding that has a fix, or on a secret
+        run: |
+          $PODMAN save --quiet --format oci-dir --output "$RUNNER_TEMP/podman/image" localhost/gateway
+          "$RUNNER_TEMP/podman/trivy" image --quiet --cache-dir "$RUNNER_TEMP/podman/trivy-cache" --input "$RUNNER_TEMP/podman/image" \
+            --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml --show-suppressed --exit-code 1
+      - &remove
+        name: remove everything that this job made
+        if: always()
+        run: podman unshare rm -rf "$RUNNER_TEMP/podman" "$PODMAN_RUN"
+  due:
+    name: ask whether deploy waits for this commit
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    runs-on: *runner
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      due: ${{ steps.ask.outputs.due }}
+    steps:
+      - &history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: ask
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs?head_sha=$env:COMMIT&event=push&per_page=100"
+          $runs = (Invoke-RestMethod -Uri $uri -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).workflow_runs
+          $missing = @('verify', 'integration' | Where-Object { $_ -notin @($runs | Where-Object conclusion -EQ 'success').name })
+          if ($missing) {
+            Write-Output "$env:COMMIT waits for: $missing"
+            exit 0
+          }
+          $due = scripts/deploy.sh is-due $env:COMMIT
+          Write-Output "$env:COMMIT is green, due=$due"
+          "due=$due" >> $env:GITHUB_OUTPUT
+          exit $LASTEXITCODE
+  publish:
+    name: build, scan and publish the image
+    needs: due
+    if: needs.due.outputs.due == 'true'
+    runs-on: *runner
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - *checkout
+      - *podman
+      - *build
+      - *trivy
+      - *findings
+      - id: push
+        name: publish the image and read it back
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=ghcr.io/${GITHUB_REPOSITORY,,}/gateway
+          $PODMAN login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          $PODMAN push --quiet --digestfile "$RUNNER_TEMP/podman/digest" localhost/gateway "docker://$name:$COMMIT"
+          digest=$(cat "$RUNNER_TEMP/podman/digest")
+          podman --root "$RUNNER_TEMP/podman/published" --runroot "$PODMAN_RUN/publish" pull --quiet --platform linux/arm64 "$name@$digest"
+          [ "$(jq -r '.manifests[0].digest' "$RUNNER_TEMP/podman/image/index.json")" = "$digest" ]
+          echo "image=$name:$COMMIT@$digest" | tee -a "$GITHUB_OUTPUT"
+      - name: save the image for a cluster that follows a private copy
+        uses: actions/upload-artifact@v7
+        with:
+          name: gateway-${{ env.COMMIT }}
+          path: ${{ runner.temp }}/podman/image
+          compression-level: 0
+          if-no-files-found: error
+      - *remove
+  deploy:
+    name: write the digest to deploy
+    needs: publish
+    runs-on: *runner
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - *history
+      - env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: scripts/deploy.sh write "$COMMIT" "$IMAGE"
+      - name: remove the saved images of the commits before the one that deploy names
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts"
+          $github = @{ Headers = @{ Authorization = "Bearer $env:GH_TOKEN" } }
+          $saved = (Invoke-RestMethod @github -Uri "${uri}?per_page=100").artifacts | Where-Object name -Match '^gateway-[0-9a-f]{40}$'
+          $replaced = scripts/deploy.sh replaced @($saved.name -replace '^gateway-')
+          foreach ($old in $saved | Where-Object { ($_.name -replace '^gateway-') -in $replaced }) {
+            Invoke-RestMethod @github -Method Delete -Uri "$uri/$($old.id)"
+            Write-Output "removed $($old.name)"
+          }
