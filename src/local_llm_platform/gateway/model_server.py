@@ -1,0 +1,219 @@
+import json
+import re
+from codecs import BOM_UTF8
+from contextlib import asynccontextmanager
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
+lazy from uuid import UUID
+
+import httpx2
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from local_llm_platform.gateway.errors import ErrorCode, GatewayError
+from local_llm_platform.keys.quotas import Tokens
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Mapping
+
+CONNECT_SECONDS = 5
+HEALTH_SECONDS = 5
+ASK_SECONDS = 5
+EVENT_END = b"\n\n"
+LAST_DATA = b"[DONE]"
+LINE_END = re.compile(rb"\r\n|\r|\n")
+
+
+class TokenCount(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    count: int
+
+
+class Generation(BaseModel):
+    state: Literal["running", "ended", "unknown"]
+
+
+class ReportedUsage(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    prompt_tokens: Annotated[int, Field(ge=0, lt=2**31)]
+    completion_tokens: Annotated[int, Field(ge=0, lt=2**31)]
+
+
+class Delta(BaseModel):
+    content: str | None = None
+
+
+class Choice(BaseModel):
+    delta: Delta
+
+
+class TextChunk(BaseModel):
+    choices: list[Choice]
+
+
+class Chunk(BaseModel):
+    choices: list[object] | None = None
+    usage: object = None
+    error: object = None
+
+    @property
+    def is_usage_report(self) -> bool:
+        return self.choices == [] and self.usage is not None
+
+
+class Event(NamedTuple):
+    content: bytes
+    data: bytes
+
+
+def read_chunk(data: bytes) -> Chunk:
+    try:
+        return Chunk.model_validate_json(data)
+    except ValidationError:
+        return Chunk()
+
+
+def has_text(data: bytes) -> bool:
+    try:
+        choices = TextChunk.model_validate_json(data).choices
+    except ValidationError:
+        return False
+    return any(choice.delta.content for choice in choices)
+
+
+def model_error() -> GatewayError:
+    return GatewayError(
+        ErrorCode.MODEL_UNAVAILABLE,
+        "the model server did not give a complete answer",
+    )
+
+
+def refusal(status: int) -> GatewayError:
+    if status == HTTPStatus.BAD_REQUEST:
+        return GatewayError(
+            ErrorCode.REFUSED_BY_MODEL,
+            "the model server refused the request",
+        )
+    if status == HTTPStatus.GATEWAY_TIMEOUT:
+        return too_slow()
+    return model_error()
+
+
+def too_slow() -> GatewayError:
+    return GatewayError(
+        ErrorCode.MODEL_TIMEOUT,
+        "the answer took too long",
+    )
+
+
+class ModelServer:
+    def __init__(self, url: str, key: str) -> None:
+        self.client = httpx2.AsyncClient(
+            base_url=url,
+            headers={"Authorization": f"Bearer {key}"},
+            limits=httpx2.Limits(max_connections=None, max_keepalive_connections=0),
+            timeout=httpx2.Timeout(None, connect=CONNECT_SECONDS),
+            trust_env=False,
+        )
+
+    async def is_healthy(self, version: str) -> bool:
+        try:
+            answer = await self.client.get(
+                f"/versions/{version}/health",
+                timeout=HEALTH_SECONDS,
+            )
+        except httpx2.HTTPError:
+            return False
+        return answer.status_code == HTTPStatus.OK
+
+    async def has_ended(self, generation: UUID) -> bool:
+        try:
+            answer = await self.client.get(
+                f"/generations/{generation}",
+                timeout=ASK_SECONDS,
+            )
+            state = Generation.model_validate_json(answer.content).state
+        except httpx2.HTTPError, ValidationError:
+            return False
+        return answer.status_code == HTTPStatus.OK and state != "running"
+
+    async def count_tokens(self, version: str, prompt: Mapping[str, object]) -> int:
+        async with self.post(version, "/tokenize", prompt) as answer:
+            try:
+                return TokenCount.model_validate_json(await answer.aread()).count
+            except ValidationError:
+                raise model_error() from None
+
+    @asynccontextmanager
+    async def post(
+        self,
+        version: str,
+        path: str,
+        body: Mapping[str, object],
+        headers: Mapping[str, str] | None = None,
+    ) -> AsyncGenerator[httpx2.Response]:
+        try:
+            async with self.client.stream(
+                "POST",
+                f"/versions/{version}{path}",
+                json=body,
+                headers=headers,
+            ) as answer:
+                if answer.status_code != HTTPStatus.OK:
+                    raise refusal(answer.status_code)
+                yield answer
+        except httpx2.HTTPError:
+            raise model_error() from None
+
+
+def as_event(body: Mapping[str, object]) -> bytes:
+    return b"data: " + json.dumps(body).encode() + EVENT_END
+
+
+def read_usage(usage: object) -> Tokens | None:
+    try:
+        reported = ReportedUsage.model_validate(usage)
+    except ValidationError:
+        return None
+    return Tokens(reported.prompt_tokens, reported.completion_tokens)
+
+
+async def whole_answer(answer: httpx2.Response) -> tuple[bytes, Tokens | None]:
+    content = await answer.aread()
+    try:
+        json.loads(content)
+    except ValueError:
+        raise model_error() from None
+    return content, read_usage(read_chunk(content).usage)
+
+
+async def whole_lines(answer: httpx2.Response) -> AsyncGenerator[bytes]:
+    rest = b""
+    ended_with_cr = False
+    async for piece in answer.aiter_bytes():
+        new = piece.removeprefix(b"\n") if ended_with_cr else piece
+        ended_with_cr = piece.endswith(b"\r")
+        *lines, rest = LINE_END.split(rest + new)
+        for line in lines:
+            yield line
+
+
+async def whole_events(answer: httpx2.Response) -> AsyncGenerator[Event]:
+    event = b""
+    data: list[bytes] = []
+    mark = BOM_UTF8
+    async for line in whole_lines(answer):
+        event += line + b"\n"
+        field = line.removeprefix(mark)
+        mark = b""
+        name, _, value = field.partition(b":")
+        if name == b"data":
+            data.append(value.removeprefix(b" "))
+        if not field:
+            yield Event(event, b"\n".join(data))
+            if data == [LAST_DATA]:
+                return
+            event = b""
+            data = []
+    raise model_error()

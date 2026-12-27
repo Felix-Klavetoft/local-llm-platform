@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en" data-max-answer-tokens="MAX_ANSWER_TOKENS">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<meta name="color-scheme" content="light dark">
+	<title>Chat - local-llm-platform</title>
+	<link rel="icon" type="image/svg+xml" href="/chat.svg">
+	<link rel="stylesheet" href="/chat.css">
+	<script type="module" src="/chat.js"></script>
+</head>
+<body>
+	<header>
+		<img src="/chat.svg" alt="" width="28" height="28">
+		<div class="name">
+			<h1>Company chat</h1>
+			<p id="model"></p>
+		</div>
+		<div id="actions" hidden>
+			<button type="button" id="new-chat">New chat</button>
+			<button type="button" id="forget-key">Forget key</button>
+		</div>
+	</header>
+
+	<main id="key-view">
+		<form id="key-form" autocomplete="off">
+			<h2>Paste your team's key</h2>
+			<p>The model runs on the company's own hardware. Your key and your chat stay in this tab's memory, and both are gone when you reload or close it.</p>
+			<label for="key">Team key</label>
+			<input id="key" type="text" class="secret" required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="key-problem">
+			<p id="key-problem" class="problem" role="alert"></p>
+			<button type="submit" id="open" class="primary">Start chatting</button>
+			<p class="hint">No key? Ask the person who runs the platform.</p>
+			<noscript><p class="problem">This page needs JavaScript.</p></noscript>
+		</form>
+	</main>
+
+	<main id="chat-view" hidden>
+		<div id="scroller" tabindex="0" aria-label="Chat">
+			<div id="turns" role="log">
+				<p id="welcome">What do you want to ask?</p>
+			</div>
+		</div>
+		<form id="chat-form" autocomplete="off">
+			<p id="problem" class="problem" role="alert"></p>
+			<div class="composer">
+				<label for="question" class="for-screen-readers">Your question</label>
+				<textarea id="question" rows="1" placeholder="Write a question" autocomplete="off" enterkeyhint="send"></textarea>
+				<button type="submit" id="send" class="primary">Send</button>
+			</div>
+			<p class="hint">The model can be wrong. The gateway counts your tokens and never saves your text.</p>
+		</form>
+	</main>
+
+	<template id="turn">
+		<article>
+			<h2 class="for-screen-readers">You</h2>
+			<p class="question"></p>
+			<h2 class="for-screen-readers">Model</h2>
+			<p class="answer"></p>
+			<p class="note" hidden></p>
+		</article>
+	</template>
+	<template id="cut">
+		<p class="cut">The chat has grown too long for the model. It no longer sees what is above this line.</p>
+	</template>
+</body>
+</html>
