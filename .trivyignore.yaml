@@ -1,0 +1,8 @@
+vulnerabilities:
+  - id: CVE-2025-47273
+    purls:
+      - pkg:pypi/setuptools@70.3.0
+    expired_at: 2027-03-26
+    statement: >-
+      The flaw is in setuptools' package_index.py. pip 26.3 in the base image has only
+      pkg_resources from setuptools 70.3.0, and the gateway never runs pip.
