@@ -6,7 +6,7 @@ You can run all of it on one Mac. [What has been tested, and how](#what-has-been
 
 [![One minute of the platform: a chat, a quota, a release that is stopped, one that goes through, Grafana, and a merge that reaches the cluster](docs/images/demo.gif)](docs/images/demo.mp4)
 
-The minute above is also [a video that you can pause](docs/images/demo.mp4). The waits and some of the commands' other output are cut, and each scene says if the real model answered or a made-up one. The release that is stopped had a limit that was too low on purpose. The whole runs are linked from [the merge](docs/decisions.md#one-merge-has-gone-the-whole-way-to-the-running-cluster) and [the releases](docs/decisions.md#another-quantization-is-released-with-one-command).
+The minute above is also [a video that you can pause](docs/images/demo.mp4). The waits and some of the commands' other output are cut, and each scene says if the real model answered or a made-up one. In the scene with the real model's chat, its saved answers are shown again on the page. The release that is stopped had a limit that was too low on purpose. The whole runs are linked from [the merge](docs/decisions.md#one-merge-has-gone-the-whole-way-to-the-running-cluster) and [the releases](docs/decisions.md#another-quantization-is-released-with-one-command).
 
 1. [How it fits together](#how-it-fits-together)
 2. [Try it on a Mac](#try-it-on-a-mac)
@@ -139,6 +139,8 @@ ask "$PAYROLL_KEY"
 The answer has the format of OpenAI's API. The line after it is the HTTP status, 200. To chat in a browser, open http://127.0.0.1:8080 and paste a team's key. `echo "$PAYROLL_KEY"` shows it. The page keeps the key and the chat only in the tab's memory.
 
 ![The chat page with two questions and the model's answers](docs/images/chat.png)
+
+The answers in the picture are the real model's. They were saved on 2026-12-27 and are shown again on the page.
 
 ### 6. See one team stopped by its quota
 
