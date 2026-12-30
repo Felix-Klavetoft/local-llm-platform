@@ -19,6 +19,7 @@ from local_llm_platform.gateway.chat import (
 from local_llm_platform.gateway.errors import ErrorCode, GatewayError, invalid_key
 from local_llm_platform.gateway.metrics import RESULTS, Metrics
 from local_llm_platform.gateway.model_server import (
+    LAST_DATA,
     ModelServer,
     as_event,
     has_text,
@@ -122,8 +123,9 @@ class Reply:
         self.send = send
         self.media_type = media_type
         self.started_at: float | None = None
+        self.ending = b""
 
-    async def write(self, body: bytes) -> None:
+    async def start(self) -> None:
         if self.started_at is None:
             self.started_at = asyncio.get_running_loop().time()
             headers = [
@@ -139,12 +141,19 @@ class Reply:
                     "headers": headers,
                 },
             )
+
+    async def write(self, body: bytes) -> None:
+        await self.start()
         await self.send(
             {"type": "http.response.body", "body": body, "more_body": True},
         )
 
+    async def hold_until_the_end(self, body: bytes) -> None:
+        await self.start()
+        self.ending += body
+
     async def end(self) -> None:
-        await self.send({"type": "http.response.body", "body": b""})
+        await self.send({"type": "http.response.body", "body": self.ending})
 
 
 @dataclass
@@ -234,7 +243,10 @@ async def pass_on(answer: httpx2.Response, call: Call) -> None:
                 continue
         if call.first_text_at is None and has_text(event.data):
             call.first_text_at = asyncio.get_running_loop().time()
-        await call.reply.write(event.content)
+        if has_error or event.data == LAST_DATA:
+            await call.reply.hold_until_the_end(event.content)
+        else:
+            await call.reply.write(event.content)
     if not has_error:
         call.outcome = "complete"
 
@@ -313,7 +325,7 @@ class ChatCompletions:
                 call.version = None
             if call.reply.started_at is None:
                 raise error from None
-            await call.reply.write(as_event(error.body))
+            await call.reply.hold_until_the_end(as_event(error.body))
 
     async def reserve(self, call: Call) -> tuple[str, int]:
         try:
