@@ -33,6 +33,14 @@ touch "$HOME/tried"
 {DOES_NOT_ANSWER}
 fi
 {ENDS_THE_WATCH}"""
+HOLDS_AN_IMAGE = f"""forget() {{ sed -i.old "\\|^$1$|d" "$HOME/images"; }}
+case "$*" in
+"image ls "*) cat "$HOME/images" ;;
+"image rm "*:held) {DOES_NOT_ANSWER} ;;
+"image rm "*) forget "$3" ;;
+"untag "*) $CAN_UNTAG && forget "$2" ;;
+*) {MADE_BY_THE_SCRIPT} ;;
+esac"""
 FINDS_ONE_KEY = """echo "$@" >>"$HOME/gh-calls"
 case "$*" in *--paginate*) echo 17 ;; esac"""
 
@@ -52,11 +60,12 @@ def cluster_command(
     docker: str = DOES_NOT_ANSWER,
     gh: str = DOES_NOT_ANSWER,
     kubectl: str = "",
+    kind: str = FAKE_KIND,
     **variables: str,
 ) -> Finished:
     programs = write_programs(
         home,
-        kind=FAKE_KIND,
+        kind=kind,
         kubectl=kubectl,
         docker=docker,
         gh=gh,
@@ -121,13 +130,60 @@ def test_remove_needs_no_login_and_tries_the_deploy_key_again(tmp_path: Path) ->
     assert "local-llm-platform/settings/keys" in signed_out.err
     assert set(state.iterdir()) == {key, other}
 
-    assert remove(FINDS_ONE_KEY).code == 0
+    removed = remove(FINDS_ONE_KEY)
+    assert removed.code == 0
+    assert "kept layers" not in removed.err
 
     listed, deleted = (tmp_path / "gh-calls").read_text().splitlines()
     assert '.title == "argocd-config-made-up"' in listed
     assert "--method DELETE" in deleted
     assert deleted.endswith("local-llm-platform/keys/17")
     assert set(state.iterdir()) == {other}
+
+
+@pytest.mark.parametrize(
+    ("can_untag", "code", "says", "left"),
+    [
+        (
+            "true",
+            0,
+            "The names of the images are gone, but docker kept layers of them.",
+            "",
+        ),
+        (
+            "false",
+            1,
+            "docker could not remove localhost/config-gateway:held.",
+            "localhost/config-gateway:held\n",
+        ),
+    ],
+)
+def test_remove_goes_on_when_a_container_still_uses_an_image(
+    tmp_path: Path,
+    can_untag: str,
+    code: int,
+    says: str,
+    left: str,
+) -> None:
+    state = tmp_path / ".local/state/local-llm-platform/clusters"
+    state.mkdir(parents=True)
+    (state / "config.kubeconfig").write_text("made-up login")
+    names = ("localhost/config-gateway:held", "localhost/config-gateway:latest")
+    (tmp_path / "images").write_text("".join(f"{name}\n" for name in names))
+
+    removed = cluster_command(
+        tmp_path,
+        "remove",
+        docker=HOLDS_AN_IMAGE,
+        CAN_UNTAG=can_untag,
+        CLUSTER_NAME="config",
+    )
+
+    assert removed.code == code
+    [line] = [line for line in removed.err.splitlines() if "docker" in line]
+    assert line.startswith(says)
+    assert (tmp_path / "images").read_text() == left
+    assert not any(state.iterdir())
 
 
 def test_follow_reads_a_public_repository_without_a_key_or_a_login(
@@ -207,6 +263,59 @@ def test_start_refuses_a_key_that_the_gateway_cannot_accept(
     assert "RELAY_KEY" in refused.err
     assert key.strip() not in refused.err
     assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize(
+    ("given", "taken", "orders_port", "start"),
+    [
+        (
+            {},
+            "port 8080 or 8081",
+            18081,
+            "CLUSTER_PORT=18080 scripts/cluster.sh start",
+        ),
+        (
+            {"CLUSTER_PORT": "18080", "CLUSTER_NAME": "config"},
+            "port 18080 or 18081",
+            28081,
+            "CLUSTER_PORT=28080 CLUSTER_NAME=config scripts/cluster.sh start",
+        ),
+        (
+            {"CLUSTER_PORT": "60000"},
+            "port 60000 or 60001",
+            50001,
+            "CLUSTER_PORT=50000 scripts/cluster.sh start",
+        ),
+    ],
+)
+def test_start_says_how_to_move_to_free_ports_when_kind_makes_no_cluster(
+    tmp_path: Path,
+    given: dict[str, str],
+    taken: str,
+    orders_port: int,
+    start: str,
+) -> None:
+    refused = cluster_command(
+        tmp_path,
+        "start",
+        kind='[ "$1" != create ] || { echo made-up error >&2; exit 1; }',
+        RELAY_KEY=KEY,
+        **given,
+    )
+
+    assert refused.code == 1
+    assert "made-up error" in refused.err
+    assert taken in refused.err
+    commands = [line for line in refused.err.splitlines() if line.startswith("  ")]
+    assert commands == [
+        "  kill $SUPERVISOR; wait $SUPERVISOR",
+        (
+            "  PYTHONPATH= uv run python -m local_llm_platform.model_side"
+            f" --orders http://127.0.0.1:{orders_port}"
+            " > supervisor.log 2>&1 & SUPERVISOR=$!"
+        ),
+        f"  {start}",
+    ]
 
 
 @pytest.mark.parametrize("name", ["RELAY_KEY", "SUPERVISOR_KEY"])

@@ -88,7 +88,8 @@ create() {
 	trap '! has_mark 2>/dev/null || kind delete cluster --name "$cluster"' EXIT
 	trap 'exit 1' HUP INT TERM
 	local port=${CLUSTER_PORT:-8080}
-	kind create cluster --name "$cluster" --image "$node_image" --wait 90s --config - <<-YAML
+	local other=$((port < 50000 ? port + 10000 : port - 10000))
+	kind create cluster --name "$cluster" --image "$node_image" --wait 90s --config - <<-YAML ||
 		kind: Cluster
 		apiVersion: kind.x-k8s.io/v1alpha4
 		nodes:
@@ -99,6 +100,10 @@ create() {
 		    extraMounts:
 		      - {hostPath: /dev/null, containerPath: $mark, readOnly: true}
 	YAML
+		refuse "The cluster $cluster was not made. The error above says why. If a port is taken, stop the program that has port $port or $((port + 1)), and run start again. Or run these three lines in this order, in the terminal that has the two keys. They stop the supervisor, start it again with the new port for its orders, and then start the cluster on ports $other and $((other + 1)):
+  kill \$SUPERVISOR; wait \$SUPERVISOR
+  PYTHONPATH= uv run python -m local_llm_platform.model_side --orders http://127.0.0.1:$((other + 1)) > supervisor.log 2>&1 & SUPERVISOR=\$!
+  CLUSTER_PORT=$other ${CLUSTER_NAME:+CLUSTER_NAME=$cluster }scripts/cluster.sh start"
 	trap - EXIT HUP INT TERM
 }
 
@@ -402,17 +407,30 @@ unfollow() {
 	end_with_deploy_key
 }
 
+image_names() {
+	engine image ls --filter "reference=$image" --format '{{.Repository}}:{{.Tag}}'
+}
+
 remove() {
 	wait_for_others
 	find_cluster
 	if $exists; then
 		kind delete cluster --name "$cluster"
 	fi
-	engine image ls --filter "reference=$image" --format '{{.Repository}}:{{.Tag}}' |
-		while read -r old; do
-			engine image rm "$old"
-		done
+	local names name kept=false
+	names=$(image_names)
+	for name in $names; do
+		engine image rm "$name" || {
+			kept=true
+			engine untag "$name" >/dev/null 2>&1 || true
+		}
+	done
 	rm -rf "$KUBECONFIG" "$following" "$state/$cluster.image"
+	if $kept; then
+		names=$(image_names)
+		[ -z "$names" ] || refuse "$engine could not remove ${names//$'\n'/ }. Its error is above. When that is solved, run this again."
+		echo "The names of the images are gone, but $engine kept layers of them. Its error is above. A start that was killed while it built the image can leave a container that uses them." >&2
+	fi
 	end_with_deploy_key
 }
 
