@@ -30,7 +30,7 @@ cleanup() {
 	local status=$?
 	trap '' HUP INT TERM
 	if [ "$status" -ne 0 ] && [ -f "$work/last.log" ]; then
-		tail -n 20 "$work/last.log"
+		tail -n 20 "$work/last.log" >&2
 	fi
 	stop_server
 	rm -rf "$work"

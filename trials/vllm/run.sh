@@ -31,7 +31,7 @@ server=
 cleanup() {
 	local status=$?
 	if [ "$status" -ne 0 ] && [ -f "$work/server.log" ]; then
-		tail -n 20 "$work/server.log"
+		tail -n 20 "$work/server.log" >&2
 	fi
 	if [ -n "$server" ]; then
 		kill "$server" 2>/dev/null || true
