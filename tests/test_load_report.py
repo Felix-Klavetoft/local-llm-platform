@@ -1,4 +1,6 @@
 import json
+import runpy
+import sys
 lazy from pathlib import Path
 
 import pytest
@@ -98,3 +100,33 @@ def test_the_report_never_adds_a_round_with_the_fake_model_to_real_ones(
 
     with pytest.raises(SystemExit, match="the fake model beside real ones"):
         main(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["round-2/baseline.json", "cache.jsonl"])
+def test_the_report_names_a_measurement_that_is_cut_off(
+    tmp_path: Path,
+    name: str,
+) -> None:
+    save_round(tmp_path, 1, 80.0)
+    cut_off = tmp_path / name
+    cut_off.parent.mkdir(exist_ok=True)
+    cut_off.write_text('{"commit": "made-', "utf-8")
+
+    with pytest.raises(SystemExit) as stopped:
+        main(tmp_path)
+
+    place = f"line 1 of {cut_off}" if name == "cache.jsonl" else str(cut_off)
+    assert str(stopped.value).startswith(f"{place} is not a measurement")
+    assert "Remove it and measure again" in str(stopped.value)
+
+
+def test_the_report_without_a_folder_says_how_to_run_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["report"])
+    monkeypatch.delitem(sys.modules, "load.report")
+
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("load.report", run_name="__main__")
+
+    assert stopped.value.code == "usage: python -m load.report <folder>"

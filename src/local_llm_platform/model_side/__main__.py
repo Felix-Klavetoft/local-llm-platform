@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, override
 
 import httpx2
 import uvicorn
+from pydantic import HttpUrl, TypeAdapter, ValidationError
 
 from local_llm_platform.model_side import vllm
 from local_llm_platform.model_side.generations import Generations
@@ -51,6 +52,7 @@ def main() -> None:
     source = parser.add_mutually_exclusive_group()
     source.add_argument(
         "--orders",
+        type=_address,
         default="http://127.0.0.1:8081",
         metavar="URL",
         help="where the gateways answer /orders",
@@ -81,6 +83,14 @@ def main() -> None:
     if orders_key == relay_key:
         sys.exit("SUPERVISOR_KEY has to be another key than RELAY_KEY")
     sys.exit(asyncio.run(_run(relay_key, orders_key, arguments)))
+
+
+def _address(text: str) -> str:
+    try:
+        return str(TypeAdapter(HttpUrl).validate_python(text))
+    except ValidationError:
+        message = "write the whole address, such as http://127.0.0.1:8081"
+        raise argparse.ArgumentTypeError(message) from None
 
 
 def _read_key(name: str) -> str:
@@ -145,7 +155,15 @@ async def _run(relay_key: str, orders_key: str, arguments: argparse.Namespace) -
         date_header=False,
         timeout_graceful_shutdown=FINISH_SECONDS,
     )
-    listener = config.bind_socket()
+    try:
+        listener = config.bind_socket()
+    except SystemExit:
+        sys.exit(
+            f"The relay cannot listen on port {port}. The error above says why. If the "
+            "address is in use, another supervisor may still run. See what has the "
+            f"port with: lsof -nP -iTCP:{port} -sTCP:LISTEN. Stop that program first, "
+            "or choose another port with --port",
+        )
     supervisor = Supervisor(
         relay,
         read_pinned_versions(),

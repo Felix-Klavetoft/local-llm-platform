@@ -54,7 +54,7 @@ def run_replay(folder: Path, port: int, **variables: str) -> CompletedProcess[st
     (folder / "scripts" / "replay.py").symlink_to(REPLAY)
     path = f"{folder}{os.pathsep}{os.environ['PATH']}"
     return subprocess.run(
-        [sys.executable, "scripts/replay.py", "made-up"],
+        [sys.executable, "scripts/replay.py", "qwen3-4b-2507-4bit-dwq-1"],
         cwd=folder,
         env=os.environ | {"HOME": str(folder), "PATH": path, "GIVEN": "{}"} | variables,
         capture_output=True,
@@ -120,6 +120,25 @@ def test_a_replay_stops_before_it_does_anything_when_another_one_runs(
         "Start this one when it has ended.\n"
     )
     assert not (tmp_path / "calls").exists()
+
+
+def test_a_replay_of_a_version_that_git_does_not_pin_never_starts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started: list[object] = []
+    monkeypatch.setattr(replay, "STATE", tmp_path)
+    monkeypatch.setattr(replay, "run", started.append)
+    monkeypatch.setattr(sys, "argv", ["replay.py", "made-up"])
+
+    with pytest.raises(SystemExit) as stopped:
+        replay.main()
+
+    assert (stopped.value.code, started) == (2, [])
+    refusal = capsys.readouterr().err
+    assert "argument version: invalid choice: 'made-up'" in refusal
+    assert "qwen3-4b-2507-4bit-dwq-1" in refusal
 
 
 def test_two_replays_at_once_leave_no_raised_limits(

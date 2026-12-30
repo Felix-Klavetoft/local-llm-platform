@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 DATABASE_SECONDS = 5
 SCRAM_ITERATIONS = 4096
 LIMIT_NUMBER = re.compile(r"[1-9][0-9]{0,8}")
+ID_HELP = "The id is the 16 characters after llmp- in the key"
 TEAM_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 
 
@@ -92,7 +93,7 @@ async def replace(connection: Connection, key_id: str) -> Done:
         key_id,
     )
     if team is None:
-        message = "there is no active key with that id"
+        message = f"there is no active key with that id. {ID_HELP}"
         raise RefusedError(message)
     return await add_key(connection, team, f"revoked key {key_id}, ")
 
@@ -104,7 +105,7 @@ async def revoke(connection: Connection, key_id: str) -> Done:
         key_id,
     )
     if not is_known:
-        message = "there is no key with that id"
+        message = f"there is no key with that id. {ID_HELP}"
         raise RefusedError(message)
     return Done(f"key {key_id} is revoked")
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx2
-from pydantic import BaseModel, HttpUrl, TypeAdapter
+from pydantic import BaseModel, HttpUrl, TypeAdapter, ValidationError
 
 from local_llm_platform.quality.approval import (
     SECONDS_PER_ANSWER,
@@ -71,7 +71,11 @@ def main() -> None:
 
 
 def _address(text: str) -> str:
-    return str(TypeAdapter(HttpUrl).validate_python(text))
+    try:
+        return str(TypeAdapter(HttpUrl).validate_python(text))
+    except ValidationError:
+        message = "write the whole address, such as http://127.0.0.1:8100"
+        raise argparse.ArgumentTypeError(message) from None
 
 
 async def _test(url: str, key: str, model: str, version: str) -> Report:
