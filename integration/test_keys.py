@@ -72,6 +72,12 @@ def test_both_gateways_refuse_a_revoked_key_on_the_next_request(
     assert statuses(gateways, other) == [200, 200]
     assert database.command("revoke", key.id).code == 0
     assert database.command("replace", key.id).code == 1
+    for command, missing in (("revoke", "no key"), ("replace", "no active key")):
+        refused = database.command(command, other.text)
+        assert refused.code == 1
+        assert f"there is {missing} with that id" in refused.err
+        assert "The id is the 16 characters after llmp-" in refused.err
+        assert other.text not in refused.err
     assert statuses(gateways, key) == [401, 401]
 
 

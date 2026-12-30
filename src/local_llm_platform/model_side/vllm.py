@@ -88,7 +88,9 @@ def find_problem(home: Path, version: ModelVersion) -> str | None:
             return f"{needed} is missing. The README says how to install it"
     for file, checksum in checksums.items():
         if not _has_checksum(file, checksum):
-            return f"{file} is damaged. Delete it and download the model again"
+            return (
+                f"{file.resolve()} is damaged. Delete it and download the model again"
+            )
     for file in folder.iterdir():
         if file not in checksums:
             return f"{file} is not a file that git pins. Delete it"

@@ -18,6 +18,7 @@ lazy import fcntl
 import httpx2
 
 from local_llm_platform.gateway.model_server import LAST_DATA, read_chunk
+from local_llm_platform.releases.versions import read_pinned_versions
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -286,7 +287,11 @@ def main() -> None:
         default=5,
         help="stop the release when over 5%% of the answers take longer than this",
     )
-    parser.add_argument("version", help="a name in versions.json")
+    parser.add_argument(
+        "version",
+        choices=read_pinned_versions().versions,
+        help="a name in versions.json",
+    )
     parser.add_argument(
         "options",
         nargs=argparse.REMAINDER,

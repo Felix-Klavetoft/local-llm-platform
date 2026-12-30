@@ -149,7 +149,10 @@ def main(folder: Path) -> None:
 
 
 def _read[R: Run](kind: type[R], folder: Path, name: str) -> list[R]:
-    runs = [kind.read(path) for path in folder.glob(f"round-*/{name}.json")]
+    runs = [
+        _parse(kind.read, path, str(path))
+        for path in folder.glob(f"round-*/{name}.json")
+    ]
     return sorted(runs, key=lambda run: run.number)
 
 
@@ -157,7 +160,20 @@ def _read_cache(path: Path) -> list[CacheRun]:
     if not path.exists():
         return []
     lines = path.read_text("utf-8").splitlines()
-    return [CacheRun.model_validate_json(line) for line in lines]
+    return [
+        _parse(CacheRun.model_validate_json, line, f"line {number} of {path}")
+        for number, line in enumerate(lines, 1)
+    ]
+
+
+def _parse[S, R](read: Callable[[S], R], saved: S, place: str) -> R:
+    try:
+        return read(saved)
+    except ValueError:
+        sys.exit(
+            f"{place} is not a measurement that this report can read, such as when "
+            "it is empty or cut off. Remove it and measure again",
+        )
 
 
 def _commits(runs: Sequence[Run] | Sequence[CacheRun]) -> list[str]:
@@ -318,4 +334,8 @@ def _most(values: list[float]) -> float:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    match sys.argv:
+        case [_, folder]:
+            main(Path(folder))
+        case _:
+            sys.exit("usage: python -m load.report <folder>")

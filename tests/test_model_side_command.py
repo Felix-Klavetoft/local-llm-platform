@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -286,6 +287,10 @@ def test_a_version_that_is_not_installed_as_pinned_never_starts(
     model = vllm.model_folder(mac.folder, pinned().versions[TWO])
     engine = mac.folder / vllm.PACKAGES / "vllm_metal-1.0.dist-info"
     part = engine if fault == "another engine" else model / "model.safetensors"
+    problem = "is missing. The README"
+    if fault == "damaged weights":
+        part = part.resolve()
+        problem = f"{part} is damaged. Delete it"
     away = mac.folder / "away"
     part.rename(away)
     if fault == "damaged weights":
@@ -293,9 +298,27 @@ def test_a_version_that_is_not_installed_as_pinned_never_starts(
     cluster.order(TWO)
     with running(mac, cluster):
         wait_until(lambda: f"version {TWO}: " in mac.log())
+        assert problem in mac.log()
         assert mac.starts(TWO) == 0
         away.rename(part)
         mac.wait_for(TWO)
+
+
+def test_a_supervisor_whose_port_is_taken_says_how_to_find_the_other_one(
+    mac: Mac,
+) -> None:
+    with (
+        socket.create_server(("127.0.0.1", mac.port)),
+        mac.supervisor("--alone") as command,
+    ):
+        assert command.wait(15) == 1
+    assert f"lsof -nP -iTCP:{mac.port} -sTCP:LISTEN" in mac.log()
+
+
+def test_a_supervisor_refuses_an_address_for_orders_without_http(mac: Mac) -> None:
+    with mac.supervisor("--orders=127.0.0.1:8081") as command:
+        assert command.wait(15) == 2
+    assert "such as http://127.0.0.1:8081" in mac.log()
 
 
 def test_only_versions_that_git_pins_can_start(mac: Mac, cluster: Cluster) -> None:

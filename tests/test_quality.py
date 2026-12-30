@@ -155,6 +155,24 @@ def test_a_chemical_symbol_in_other_letter_case_is_wrong() -> None:
     assert not is_right(question, "Answer: NA")
 
 
+def test_an_address_without_http_is_refused_before_a_report_is_made(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    report = tmp_path / "report.json"
+    monkeypatch.setenv("QUALITY_MODEL_KEY", fake_candidate.KEY)
+    arguments = ["127.0.0.1:8100", "right", "7", str(report)]
+    monkeypatch.setattr(sys, "argv", ["quality", *arguments])
+
+    with pytest.raises(SystemExit) as stopped:
+        main()
+
+    assert stopped.value.code == 2
+    assert "such as http://127.0.0.1:8100" in capsys.readouterr().err
+    assert not report.exists()
+
+
 def test_an_earlier_report_is_never_overwritten(run_test: RunTest) -> None:
     run_test("right")
 
