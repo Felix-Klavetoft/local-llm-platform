@@ -64,6 +64,7 @@ class StandInStore:
         self.settled: list[tuple[UUID, Settlement]] = []
         self.slots: list[UUID] = []
         self.key_check_seconds = 0.0
+        self.settling_seconds = 0.0
         self.is_full = False
         self.is_stuck = False
         self.finding_error: Exception | None = None
@@ -128,6 +129,7 @@ class StandInStore:
         return True
 
     async def settle(self, reservation: UUID, settlement: Settlement) -> bool:
+        await asyncio.sleep(self.settling_seconds)
         if self.settling_error:
             raise self.settling_error
         self.settled.append((reservation, settlement))
@@ -509,6 +511,16 @@ def test_a_request_over_a_limit_never_reaches_the_model(
     assert chat_calls(model) == []
 
 
+def test_too_many_stop_texts_are_refused_with_the_limit(
+    start_gateway: StartGateway,
+) -> None:
+    error = post(start_gateway(), ask(stop=["x"] * 5)).json()["error"]
+
+    assert (error["code"], error["param"]) == ("invalid_request", "stop")
+    assert "at most 4 items" in error["message"]
+    assert error["message"].endswith("not 5")
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -783,6 +795,32 @@ def test_a_slot_is_free_only_when_the_model_server_says_that_the_chat_ended(
     assert len(store.slots) == kept
     [call] = chat_calls(model)
     assert call["headers"]["generation-id"] == str(*store.reserved)
+
+
+@pytest.mark.parametrize(
+    ("content", "last_event"),
+    [
+        ("one two", "data: [DONE]"),
+        ("error two", 'data: {"error": {"message": "made-up error"}}'),
+        ("crash two", 'data: {"error": {"message": "the model server did not'),
+    ],
+)
+@pytest.mark.usefixtures("model")
+def test_the_event_that_ends_a_stream_comes_when_the_slot_is_free(
+    start_gateway: StartGateway,
+    store: StandInStore,
+    content: str,
+    last_event: str,
+) -> None:
+    store.settling_seconds = 0.3
+    body = ask(content, stream=True, stream_options={"include_usage": True})
+
+    with start_gateway().stream("POST", "/v1/chat/completions", json=body) as answer:
+        lines = answer.iter_lines()
+        assert '"content": ""' in next(lines)
+        assert len(store.slots) == 1
+        assert any(line.startswith(last_event) for line in lines)
+        assert store.slots == []
 
 
 def test_a_request_that_is_refused_before_its_quota_is_not_reserved(

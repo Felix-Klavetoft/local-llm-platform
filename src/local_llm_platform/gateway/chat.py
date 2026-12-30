@@ -2,6 +2,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     PositiveInt,
@@ -12,6 +13,13 @@ from pydantic import (
 from local_llm_platform.gateway.errors import ErrorCode, GatewayError
 
 StopText = Annotated[str, Field(min_length=1)]
+
+
+def as_list(stop: object) -> object:
+    return [stop] if isinstance(stop, str) else stop
+
+
+StopTexts = Annotated[list[StopText], Field(max_length=4), BeforeValidator(as_list)]
 
 
 class RequestPart(BaseModel):
@@ -46,7 +54,7 @@ class ChatRequest(RequestPart):
     frequency_penalty: Annotated[float, Field(ge=-2, le=2)] | None = None
     presence_penalty: Annotated[float, Field(ge=-2, le=2)] | None = None
     seed: Annotated[int, Field(ge=-(2**63), lt=2**63)] | None = None
-    stop: StopText | Annotated[list[StopText], Field(max_length=4)] | None = None
+    stop: StopTexts | None = None
 
     @model_validator(mode="after")
     def settings_fit_together(self) -> Self:
