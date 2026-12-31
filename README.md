@@ -277,6 +277,7 @@ What this does not protect against:
 - **Name lookups are a way out.** A gateway that somebody has taken over can still send small amounts of data in the names that it asks DNS for.
 - **Whoever may use `kubectl port-forward` sees Grafana and Prometheus.** Neither asks for a login.
 - **Many connections at once can stop a gateway.** Each team can only have so many chats on their way in, but nothing limits the number of connections. [When this was tried](docs/decisions.md#one-row-is-both-the-reservation-and-the-usage-log), 1,500 connections that sent 128 KiB each at the same moment, without a key, took a gateway past its 256 MiB.
+- **A package in the model's environment has known faults and no fixed version.** Step 1 installs orjson 3.13.0, which vLLM asks for, and [one of its faults is critical](https://github.com/advisories/GHSA-x24x-6cph-g679). The code of vLLM 0.35.0 does not use it for the paths that the relay passes on, and a run on 2026-12-31 with a request to each of them showed no call to it. Do not open vLLM's own port to anybody else.
 - **Nobody filters the content** of questions and answers.
 
 ## Known limits
@@ -284,6 +285,7 @@ What this does not protect against:
 - **One machine.** There is one Mac, one GPU and one PostgreSQL pod. While one of them is down, no new chat gets an answer. The database has no backup.
 - **Four chats run at once**, and four more wait in the queue. The messages of a chat and its answer have room for 4096 tokens together.
 - **Memory is tight, most of all during a release.** One version uses [up to about 5.4 GiB, its highest value with vLLM's cache added](docs/load-test.md#macos-does-not-count-the-cache). The limit is 5, and a release runs two. [None of the changes that were measured](docs/load-test.md#one-change-at-a-time) fits in that limit either. In [the real release](docs/decisions.md#one-release-with-the-real-model), macOS wrote 112 MiB to swap, counted from the first chat.
+- **A gateway can run out of memory.** There are two, and each may use 256 MiB. [When this was tried](docs/decisions.md#one-row-is-both-the-reservation-and-the-usage-log) on 2026-12-31, 1,500 connections that sent 128 KiB each at the same moment ended one, also without a key. So did 150 teams together, with at most 3 chats each. Nothing limits the number of connections, or what all teams send together.
 - **A release that goes through is no guarantee.** 100 chats without a failure only rule out a failure rate above about 3%.
 - **The quality test finds a version that is broken or clearly worse.** It does not find a small loss, because the questions are easy.
 - **Nobody gets a message from an alert.** Alerts are shown in Grafana and Prometheus. Prometheus keeps at most 24 hours or 400 MB, and starts empty in a new pod.
