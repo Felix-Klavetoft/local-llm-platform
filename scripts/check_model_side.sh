@@ -101,6 +101,14 @@ all_ended() {
 	done
 }
 
+expect_local_ports() {
+	local listening others
+	listening=$(lsof -a -nP -g "$vllm" -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n//p') || fail "vLLM has no open port"
+	others=$(grep -vE '^(127\.0\.0\.1|\[::1\]):' <<<"$listening") || true
+	[ -z "$others" ] || fail "vLLM listens on $others, and not only on 127.0.0.1 or ::1"
+	pass "ports: all $(wc -l <<<"$listening" | tr -d ' ') that vLLM's processes listen on are on 127.0.0.1 or ::1"
+}
+
 wait_until_ready() {
 	for _ in $(seq 1 1300); do
 		! with_key /health -f -o /dev/null || break
@@ -110,6 +118,7 @@ wait_until_ready() {
 	expect 200 with_key /health
 	vllm=$(pgrep -P "$command")
 	pgrep -g "$vllm" >"$work/processes"
+	expect_local_ports
 }
 
 hang_up() {

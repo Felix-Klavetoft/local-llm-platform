@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import secrets
 from collections import deque
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Protocol
@@ -28,16 +30,23 @@ class Engine(Protocol):
 class GenerationStatus:
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
+        self._authorization = f"Bearer {os.environ['VLLM_API_KEY']}".encode()
         self._open: set[str] = set()
         self._ended: deque[str] = deque(maxlen=REMEMBERED)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["path"].startswith(STATUS_PATH):
+        if scope["type"] == "lifespan":
+            await self._app(scope, receive, send)
+            return
+        if not self._has_key(scope):
+            await Response(status_code=HTTPStatus.UNAUTHORIZED)(scope, receive, send)
+            return
+        if scope["path"].startswith(STATUS_PATH):
             generation = scope["path"].removeprefix(STATUS_PATH)
             ended = await self._has_ended(generation, scope["app"].state.engine_client)
             await JSONResponse({"ended": ended})(scope, receive, send)
             return
-        name = dict(scope.get("headers", ())).get(b"x-request-id")
+        name = dict(scope["headers"]).get(b"x-request-id")
         if name is None:
             await self._app(scope, receive, send)
             return
@@ -50,6 +59,10 @@ class GenerationStatus:
             await self._app(scope, receive, send)
         finally:
             self._open.discard(generation)
+
+    def _has_key(self, scope: Scope) -> bool:
+        given = [value for name, value in scope["headers"] if name == b"authorization"]
+        return len(given) == 1 and secrets.compare_digest(given[0], self._authorization)
 
     async def _has_ended(self, generation: str, engine: Engine) -> bool:
         if generation in self._open or any(

@@ -98,6 +98,7 @@ spec:
             - --storage.tsdb.path=/prometheus
             - --storage.tsdb.retention.time=24h
             - --storage.tsdb.retention.size=400MB
+            - --web.cors.origin=^$
           ports:
             - name: http
               containerPort: 9090

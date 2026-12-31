@@ -213,6 +213,7 @@ async def _start(
             "PYTHONPATH": str(INSIDE_VLLM),
             "VLLM_API_KEY": key,
             "VLLM_NO_USAGE_STATS": "1",
+            "GLOO_SOCKET_IFNAME": "lo0",
             "HF_HUB_OFFLINE": "1",
             "HF_HUB_DISABLE_TELEMETRY": "1",
             "no_proxy": "*",

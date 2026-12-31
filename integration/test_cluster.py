@@ -614,6 +614,24 @@ def test_an_alert_goes_off_while_the_model_is_down_and_clears(
     wait_until(lambda: not firing(cluster) & about_the_model)
 
 
+@pytest.mark.parametrize(
+    "origin",
+    ["https://made-up.example", "null", "http://127.0.0.1:9090"],
+)
+def test_prometheus_lets_no_other_site_read_its_answers(
+    cluster: Cluster,
+    origin: str,
+) -> None:
+    answer = cluster.tool(
+        *("kubectl", f"--namespace={NAMESPACE}", "exec", "deployment/prometheus"),
+        *("--", "wget", "-S", "-O", "/dev/null", f"--header=Origin: {origin}"),
+        "http://127.0.0.1:9090/api/v1/status/config",
+    )
+
+    assert "HTTP/1.1 200 OK" in answer.err
+    assert "Access-Control-Allow-Origin" not in answer.err
+
+
 def test_every_query_on_the_dashboard_gives_data(cluster: Cluster, key: Key) -> None:
     def is_complete() -> bool:
         cluster.chat(key, "one two", stream=True)

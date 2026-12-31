@@ -43,6 +43,11 @@ LONG_SECONDS = 30.0
 SHORT_SECONDS = 0.5
 
 
+@pytest.fixture(autouse=True)
+def _key_of_vllm(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VLLM_API_KEY", VLLM_KEY)
+
+
 class FakeVllm:
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, dict[bytes, bytes], bytes]] = []
