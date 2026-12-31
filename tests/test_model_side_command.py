@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import signal
@@ -74,7 +75,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             time.sleep(0.01)
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(folder.name.encode())
+        if self.path == "/tokenize":
+            self.wfile.write(b'{{"count": 1}}')
+        else:
+            self.wfile.write(folder.name.encode())
     def do_GET(self):
         if self.path.startswith("/generations/"):
             self.send_response(200)
@@ -252,6 +256,34 @@ def running(mac: Mac, cluster: Cluster) -> Generator[subprocess.Popen[str]]:
         mac.supervisor(f"--orders={url}") as command,
     ):
         yield command
+
+
+@pytest.mark.parametrize(
+    "count",
+    ["made-up text", "", "{}", "[]", *(f'{{"count": {x}}}' for x in ("true", -1, 5.5))],
+)
+def test_a_vllm_without_a_readable_token_count_is_not_ready(
+    count: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(vllm, "READY_POLL_SECONDS", 0)
+    counts = iter([count, '{"count": 0}'])
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        is_count = request.url.path == "/tokenize"
+        return httpx2.Response(200, text=next(counts) if is_count else "")
+
+    async def wait() -> None:
+        transport = httpx2.MockTransport(answer)
+        async with httpx2.AsyncClient(
+            base_url="http://made-up",
+            transport=transport,
+        ) as client:
+            await asyncio.wait_for(vllm.wait_until_ready(client), 5)
+
+    asyncio.run(wait())
+
+    assert next(counts, None) is None
 
 
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])

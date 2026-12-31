@@ -15,6 +15,19 @@ TOTAL: NumberQuestion = {
     "expected": 1692.3,
     "allowed_words": ["euros", "eur", "€"],
 }
+BOXES: NumberQuestion = {
+    "id": "boxes",
+    "kind": "number",
+    "prompt": "",
+    "expected": 23,
+    "allowed_words": ["boxes"],
+}
+REFERENCE: TextQuestion = {
+    "id": "reference",
+    "kind": "text",
+    "prompt": "",
+    "expected": ["KX-7731"],
+}
 DAY: TextQuestion = {
     "id": "day",
     "kind": "text",
@@ -38,6 +51,8 @@ ORDER: JsonQuestion = {
         (TOTAL, "Answer: $1692.3$"),
         (TOTAL, "ANSWER:\n\\boxed{1 692.3}"),
         (TOTAL, "Answer:\r\n1692.30"),
+        (BOXES, "Answer: \uff12\uff13 boxes"),
+        (REFERENCE, "Answer: KX-\uff17731"),
         (DAY, "Answer: **2027-05-07**"),
         (DAY, "It moved twice. Answer: 7 may 2027."),
         (DAY, "**Answer:**\n2027-05-07\n\nThe delivery moved twice."),
@@ -62,6 +77,13 @@ def test_a_right_answer_passes_in_another_form(question: Question, reply: str) -
         (TOTAL, "Answer: 1692.3 or 1767"),
         (TOTAL, "Answer: 1692.3 dollars"),
         (TOTAL, "Answer: 1692.3\n\nNo, that is wrong.\n\nAnswer: 1767"),
+        (BOXES, "Answer: 2³"),
+        (BOXES, "Answer: ²3 boxes"),
+        (BOXES, "Answer: $2³$"),
+        (BOXES, "Answer: \\boxed{2³}"),
+        (BOXES, "Answer: 2₃"),
+        (BOXES, "Answer: 2③"),
+        (REFERENCE, "Answer: KX-773¹"),
         (DAY, "Answer: 2027-05-14"),
         (DAY, "Answer: not 2027-05-07"),
         (DAY, "2027-05-07\n\nNo, it is 2027-05-14."),

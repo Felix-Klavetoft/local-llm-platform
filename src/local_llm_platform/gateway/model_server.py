@@ -22,11 +22,15 @@ EVENT_END = b"\n\n"
 LAST_DATA = b"[DONE]"
 LINE_END = re.compile(rb"\r\n|\r|\n")
 
+type Tokenized = Annotated[int, Field(strict=True, ge=0, lt=2**31)]
+type EndedWell = Literal["stop", "length"]
+type OnlyIndex = Literal[0]
+
 
 class TokenCount(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    count: int
+    count: Tokenized
 
 
 class Generation(BaseModel):
@@ -34,10 +38,27 @@ class Generation(BaseModel):
 
 
 class ReportedUsage(BaseModel):
-    model_config = ConfigDict(strict=True)
+    prompt_tokens: Tokenized
+    completion_tokens: Tokenized
 
-    prompt_tokens: Annotated[int, Field(ge=0, lt=2**31)]
-    completion_tokens: Annotated[int, Field(ge=0, lt=2**31)]
+
+class Message(BaseModel):
+    content: str
+
+
+class WholeChoice(BaseModel):
+    index: OnlyIndex = 0
+    message: Message
+    finish_reason: EndedWell
+
+
+class WholeChat(BaseModel):
+    choices: tuple[WholeChoice]
+    error: None = None
+
+
+class WithUsage(BaseModel):
+    usage: object = None
 
 
 class Delta(BaseModel):
@@ -45,21 +66,33 @@ class Delta(BaseModel):
 
 
 class Choice(BaseModel):
+    index: OnlyIndex = 0
     delta: Delta
-
-
-class TextChunk(BaseModel):
-    choices: list[Choice]
+    finish_reason: EndedWell | None = None
 
 
 class Chunk(BaseModel):
-    choices: list[object] | None = None
+    choices: Annotated[list[Choice], Field(max_length=1)] = []
     usage: object = None
     error: object = None
 
     @property
+    def is_readable(self) -> bool:
+        return self.error is not None or "choices" in self.model_fields_set
+
+    @property
     def is_usage_report(self) -> bool:
-        return self.choices == [] and self.usage is not None
+        return not self.choices and self.usage is not None
+
+    @property
+    def has_text(self) -> bool:
+        return any(choice.delta.content for choice in self.choices)
+
+    @property
+    def lets_the_stream_end(self) -> bool:
+        return self.error is not None or any(
+            choice.finish_reason for choice in self.choices
+        )
 
 
 class Event(NamedTuple):
@@ -67,19 +100,23 @@ class Event(NamedTuple):
     data: bytes
 
 
-def read_chunk(data: bytes) -> Chunk:
-    try:
-        return Chunk.model_validate_json(data)
-    except ValidationError:
-        return Chunk()
+class WholeAnswer(NamedTuple):
+    content: bytes
+    usage: Tokens | None
+    is_whole: bool
 
 
-def has_text(data: bytes) -> bool:
+class ChatEvent(NamedTuple):
+    content: bytes
+    chunk: Chunk
+    is_last: bool
+
+
+def read_as[T: BaseModel](shape: type[T], data: bytes) -> T | None:
     try:
-        choices = TextChunk.model_validate_json(data).choices
+        return shape.model_validate_json(data)
     except ValidationError:
-        return False
-    return any(choice.delta.content for choice in choices)
+        return None
 
 
 def model_error() -> GatewayError:
@@ -179,13 +216,14 @@ def read_usage(usage: object) -> Tokens | None:
     return Tokens(reported.prompt_tokens, reported.completion_tokens)
 
 
-async def whole_answer(answer: httpx2.Response) -> tuple[bytes, Tokens | None]:
+async def whole_answer(answer: httpx2.Response) -> WholeAnswer:
     content = await answer.aread()
-    try:
-        json.loads(content)
-    except ValueError:
-        raise model_error() from None
-    return content, read_usage(read_chunk(content).usage)
+    reported = read_as(WithUsage, content)
+    return WholeAnswer(
+        content,
+        read_usage(reported.usage) if reported else None,
+        read_as(WholeChat, content) is not None,
+    )
 
 
 async def whole_lines(answer: httpx2.Response) -> AsyncGenerator[bytes]:
@@ -217,3 +255,15 @@ async def whole_events(answer: httpx2.Response) -> AsyncGenerator[Event]:
             event = b""
             data = []
     raise model_error()
+
+
+async def whole_chat(answer: httpx2.Response) -> AsyncGenerator[ChatEvent]:
+    can_end = False
+    async for event in whole_events(answer):
+        is_last = event.data == LAST_DATA
+        chunk = read_as(Chunk, event.data) or Chunk()
+        can_end = can_end or chunk.lets_the_stream_end
+        is_ignored = not event.data
+        if not (can_end if is_last else is_ignored or chunk.is_readable):
+            raise model_error()
+        yield ChatEvent(event.content, chunk, is_last)

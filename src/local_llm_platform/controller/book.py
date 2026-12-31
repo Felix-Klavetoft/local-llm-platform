@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from local_llm_platform.controller.requests import Requests
 
 DATABASE_SECONDS = 5
+LOCK_POLL_SECONDS = 0.5
 FIRST_OWNER = 1
 NOTICE_A_LOST_CONTROLLER = {
     "tcp_keepalives_idle": "10",
@@ -24,7 +26,7 @@ NOTICE_A_LOST_CONTROLLER = {
 
 type Phase = Literal["steady", "starting", "testing", "shifting"]
 
-WAIT_FOR_TURN = "SELECT pg_advisory_lock(hashtext('local_llm_platform releases'))"
+TAKE_TURN = "SELECT pg_try_advisory_lock(hashtext('local_llm_platform releases'))"
 
 TAKE_OVER = "UPDATE release SET written_by = owner + 1 RETURNING owner"
 
@@ -81,6 +83,8 @@ UPDATE release_requests SET
     right_answers = coalesce($4, right_answers)
 WHERE result IS NULL
 """
+
+SHOW_SHARE = "SELECT active_version, candidate_version, candidate_share FROM release"
 
 FIND_LAST_ENDED = """
 SELECT request ->> 'version', reason FROM release_requests
@@ -149,7 +153,8 @@ class ReleaseBook:
         self.owner = owner
 
     async def read(self) -> Progress | None:
-        [row] = await self._connection.fetch(READ)
+        async with _in_time(self._connection):
+            [row] = await self._connection.fetch(READ)
         phase, share, active, running, number, request, baseline, *others = row
         if number is None:
             return None
@@ -171,12 +176,13 @@ class ReleaseBook:
         )
 
     async def take_next(self, requests: Requests) -> int | None:
-        taken = {number for (number,) in await self._connection.fetch(FIND_TAKEN)}
-        waiting = requests.keys() - taken
-        if not waiting or await self._phase() != "steady":
-            return None
+        async with _in_time(self._connection):
+            taken = {number for (number,) in await self._connection.fetch(FIND_TAKEN)}
+            waiting = requests.keys() - taken
+            if not waiting or await self._phase() != "steady":
+                return None
         number = min(waiting)
-        async with self._connection.transaction():
+        async with self._transaction():
             await self._connection.execute(KEEP_OWNER, self.owner)
             await self._connection.execute(
                 TAKE,
@@ -192,7 +198,7 @@ class ReleaseBook:
         baseline: Tallies | None = None,
         right_answers: int | None = None,
     ) -> None:
-        async with self._connection.transaction():
+        async with self._transaction():
             await self._connection.execute(
                 CHANGE_RELEASE,
                 self.owner,
@@ -208,17 +214,17 @@ class ReleaseBook:
             )
 
     async def note_trouble(self, *, is_there: bool) -> None:
-        async with self._connection.transaction():
+        async with self._transaction():
             await self._connection.execute(KEEP_OWNER, self.owner)
             await self._connection.execute(START_TROUBLE if is_there else END_TROUBLE)
 
     async def finish(self) -> None:
-        async with self._connection.transaction():
+        async with self._transaction():
             await self._connection.execute(SWITCH, self.owner)
             await self._connection.execute(END, "released", None, None, None)
 
     async def stop(self, stop: Stop) -> None:
-        async with self._connection.transaction():
+        async with self._transaction():
             await self._connection.execute(
                 CHANGE_RELEASE,
                 self.owner,
@@ -235,22 +241,41 @@ class ReleaseBook:
             )
 
     async def show(self) -> Shown:
-        [(active, candidate, share)] = await self._connection.fetch(
-            "SELECT active_version, candidate_version, candidate_share FROM release",
-        )
-        shares = {active: 100 - share} | ({candidate: share} if candidate else {})
-        last = await self._connection.fetchrow(FIND_LAST_ENDED)
+        async with _in_time(self._connection):
+            [(active, candidate, share)] = await self._connection.fetch(SHOW_SHARE)
+            last = await self._connection.fetchrow(FIND_LAST_ENDED)
+            tested = await self._connection.fetch(FIND_RIGHT_ANSWERS)
         return Shown(
-            shares,
+            {active: 100 - share} | ({candidate: share} if candidate else {}),
             (last[0], last[1]) if last and last[1] else None,
-            {
-                row["version"]: row["right_answers"]
-                for row in await self._connection.fetch(FIND_RIGHT_ANSWERS)
-            },
+            {row["version"]: row["right_answers"] for row in tested},
         )
 
     async def _phase(self) -> str:
         return await self._connection.fetchval("SELECT phase FROM release")
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncGenerator[None]:
+        async with _in_time(self._connection), self._connection.transaction():
+            yield
+
+
+@asynccontextmanager
+async def _in_time(connection: Connection) -> AsyncGenerator[None]:
+    clock = asyncio.get_running_loop()
+    too_late = clock.call_later(DATABASE_SECONDS, connection.terminate)
+    try:
+        yield
+    finally:
+        too_late.cancel()
+
+
+async def _wait_for_turn(connection: Connection) -> None:
+    while True:
+        async with _in_time(connection):
+            if await connection.fetchval(TAKE_TURN):
+                return
+        await asyncio.sleep(LOCK_POLL_SECONDS)
 
 
 @asynccontextmanager
@@ -261,8 +286,8 @@ async def own_releases(url: str, in_git: Requests) -> AsyncGenerator[ReleaseBook
         server_settings=NOTICE_A_LOST_CONTROLLER,
     )
     try:
-        await connection.execute(WAIT_FOR_TURN)
-        async with connection.transaction():
+        await _wait_for_turn(connection)
+        async with _in_time(connection), connection.transaction():
             owner: int = await connection.fetchval(TAKE_OVER)
             if owner == FIRST_OWNER:
                 await connection.executemany(SKIP, _as_rows(in_git))

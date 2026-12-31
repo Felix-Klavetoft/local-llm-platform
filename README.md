@@ -62,7 +62,7 @@ What happens to a chat:
 
 1. The gateway looks up the team's key in PostgreSQL.
 2. It reads which model versions are in use and picks one by its share of the chats.
-3. That version counts the tokens in the question. One database transaction then checks every limit and reserves the tokens and a slot. A chat that has to wait for room in the team's limits gets 429. One that needs more tokens than the team has for a whole day gets 400, and has to be made shorter.
+3. That version counts the tokens in the question. One database transaction then checks every limit and reserves the tokens and a slot. A chat that has to wait for room in the team's limits gets 429. One that needs more tokens than the team has for a whole day gets 400, and has to be made shorter. If the team has no room left even before the tokens are counted, such a chat can get 429 first.
 4. The relay on the Mac checks its own key and passes the chat on to vLLM. The answer streams back.
 5. The team is charged what vLLM reports. The slot is free when vLLM has ended the generation.
 

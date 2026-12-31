@@ -24,6 +24,7 @@ from local_llm_platform.keys.quotas import (
     QuotaReachedError,
     ReleaseChangedError,
     Settlement,
+    Standing,
     Tokens,
     Usage,
     check_quota,
@@ -61,6 +62,18 @@ WITH lost AS (
     DELETE FROM turned_away WHERE told_at < clock_timestamp() - $3::interval
 )
 SELECT requests_per_minute, tokens_per_day, concurrent_requests
+FROM teams WHERE name = $1
+"""
+
+FIND_LIMITS_AND_COUNT_CHATS = """
+SELECT
+    requests_per_minute, tokens_per_day, concurrent_requests,
+    (
+        SELECT count(*) FROM slots WHERE team = $1
+    ) + (
+        SELECT count(*) FROM queue
+        WHERE team = $1 AND seen_at >= clock_timestamp() - $2::interval
+    )
 FROM teams WHERE name = $1
 """
 
@@ -309,6 +322,28 @@ class TeamStore:
         async with self.connection() as connection:
             [row] = await connection.fetch(FIND_RELEASE)
         return Release(*row)
+
+    async def find_standing(self, reservation: UUID, caller: Caller) -> Standing:
+        async with self.connection() as connection:
+            [release_row] = await connection.fetch(FIND_RELEASE)
+            [(*team_row, chats_now)] = await connection.fetch(
+                FIND_LIMITS_AND_COUNT_CHATS,
+                caller.team,
+                LOST_AFTER,
+            )
+            limits = Limits(*team_row)
+            [(has_key, _, _, *counted)] = await connection.fetch(
+                COUNT_USAGE,
+                caller.team,
+                limits.requests_per_minute,
+                caller.key_id,
+                reservation,
+                *release_row,
+            )
+        if not has_key:
+            raise KeyRevokedError
+        usage = Usage(*counted)._replace(chats_now=chats_now)
+        return Standing(Release(*release_row), limits, usage)
 
     async def keep_place(self, reservation: UUID) -> Release:
         async with self.connection() as connection:

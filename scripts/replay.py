@@ -18,7 +18,8 @@ lazy import fcntl
 
 import httpx2
 
-from local_llm_platform.gateway.model_server import LAST_DATA, read_chunk
+from local_llm_platform.gateway.errors import GatewayError
+from local_llm_platform.gateway.model_server import whole_chat
 from local_llm_platform.releases.versions import read_pinned_versions
 
 if TYPE_CHECKING:
@@ -197,6 +198,14 @@ def write_request(version: str, total_seconds: float) -> str:
     return json.dumps(request)
 
 
+async def is_whole(answer: httpx2.Response) -> bool:
+    try:
+        chunks = [event.chunk async for event in whole_chat(answer)]
+    except GatewayError:
+        return False
+    return all(chunk.error is None for chunk in chunks)
+
+
 def chat(client: httpx2.Client, model: str, number: int) -> str:
     question = QUESTIONS[number % len(QUESTIONS)].format(number)
     body = {
@@ -210,13 +219,7 @@ def chat(client: httpx2.Client, model: str, number: int) -> str:
         answer = client.post("/v1/chat/completions", json=body)
     except httpx2.HTTPError:
         return "failed"
-    data = [
-        line.removeprefix(b"data:").strip()
-        for line in answer.content.splitlines()
-        if line.startswith(b"data:")
-    ]
-    has_error = any(read_chunk(each).error is not None for each in data)
-    return "whole" if data[-1:] == [LAST_DATA] and not has_error else "failed"
+    return "whole" if asyncio.run(is_whole(answer)) else "failed"
 
 
 def set_limits(

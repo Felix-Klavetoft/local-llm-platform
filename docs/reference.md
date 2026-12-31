@@ -124,7 +124,7 @@ Before a chat goes to the model, the gateway counts the tokens in its messages a
 | 503 | `platform_full` | The queue is full, its last place is kept for a client that was refused earlier, or no slot was free for this chat within `GATEWAY_MAX_SECONDS` |
 | 503 | `quotas_unavailable` | The key was checked, but then the database did not answer in time, or `prepare` has not run after an update. The gateway's log has the reason |
 
-A 429 has the header `Retry-After` with the seconds until that limit has room again: when enough requests are a minute old, or at the next midnight in UTC. Nobody knows when a chat ends, so `concurrent_requests_reached` and `platform_full` always say 5 seconds. If a team has reached several limits, the answer names the one with the longest wait. There can be room for tokens earlier, when a running answer turns out shorter than its reservation.
+A 429 has the header `Retry-After` with the seconds until that limit has room again: when enough requests are a minute old, or at the next midnight in UTC. Nobody knows when a chat ends, so `concurrent_requests_reached` and `platform_full` always say 5 seconds. If a team has reached several limits, the answer names the one with the longest wait. The gateway looks at the limits before it counts the tokens, and again after. The first time it knows only the longest answer that the request asks for, so it can miss that the messages do not fit in what is left of the day, or in a whole day. There can be room for tokens earlier, when a running answer turns out shorter than its reservation.
 
 A request that gets one of these answers takes no place in the minute, uses no tokens and has no row in the log. There is one exception. If the database fails while it confirms the reservation, the answer is 503 `quotas_unavailable`, but the reservation can be saved. The request then counts in both limits with its whole reservation, and its row is `running` until it is marked `abandoned`. A chat counts in both limits from the moment it is let in, also if the model then fails. Only chats count, not `GET /v1/models`.
 
@@ -133,7 +133,7 @@ A request that gets one of these answers takes no place in the minute, uses no t
 Each chat that is let in takes a slot. The platform has 4 slots, and a team can hold 3 of them. When all slots are taken, up to 4 more chats wait in a queue, whichever gateway they came to. They have their places in the order they came.
 
 - A chat gets a slot when there is a free one for it and for each chat ahead of it. So the last free slot goes to the first in the queue. When more are free, a chat can start before one ahead of it, for example when that one has to count its prompt again after a change of the [model version](#model-versions). The one that was passed keeps its place, and a slot is kept free for it. The team's limits apply in the order the chats start.
-- A chat in the queue counts as one of its team's chats at once. It does not count in requests per minute or tokens per day, and has no row in the log, until it gets a slot. All limits are checked again then, so a waiting chat can still get a 429.
+- A chat in the queue counts as one of its team's chats at once. Only its own gateway knows of a chat that has no slot and no place in the queue yet, for example while its tokens are counted. That gateway refuses the next chat when it already has as many chats of the team as the team may have at once. A chat in the queue does not count in requests per minute or tokens per day, and has no row in the log, until it gets a slot. All limits are checked again then, so a waiting chat can still get a 429.
 - A client that gets 503 because the queue is full keeps its turn. One place in the queue is kept for the key that was refused first, so clients that ask again at once cannot take every place. The key can use its turn from 5 seconds after the 503, as `Retry-After` says. If the queue is still full then, the key keeps its turn. A key that does not ask between 5 and 10 seconds after that 503 loses it. If the queue is full when it comes back later, it gets a new turn behind the others. A key has one turn at a time, so several clients with the same key share it.
 - A waiting chat gets 401 if its key is revoked. If the client hangs up, the chat leaves the queue.
 - A gateway that is stopped by force leaves its waiting chats in the queue. After 5 seconds they no longer count, and the next chat that gets a slot, a place in the queue or a 503 because the queue is full removes them. If the gateway only stood still and then goes on, its waiting chats count as new ones: they stand last, or get 503 when the queue is full.
@@ -153,7 +153,7 @@ The table `usage` has one row for each chat that was let in:
 | `status` | `running`, `complete`, `failed`, `timed_out`, `hung_up` when the client left, or `abandoned` |
 | `prompt_tokens`, `answer_tokens` | What the team is charged |
 | `is_estimated` | True while the row holds the reservation, false when it holds what the model server reported |
-| `seconds_to_first_byte`, `seconds_total` | From when the gateway has checked the key until the first piece of the answer, and until the end |
+| `seconds_to_first_byte`, `seconds_total` | From when the gateway has the whole request until the first piece of the answer, and until the end |
 
 The log never has the text of a question or an answer. When a gateway starts, and then every minute, it marks rows that have been `running` for more than an hour as `abandoned`, and deletes rows that are older than 30 days. An abandoned row is charged in full. It comes from a gateway that was stopped by force, or from a database that was away when the answer ended or failed while it confirmed the reservation.
 
@@ -165,7 +165,7 @@ With `GATEWAY_METRICS_PORT` set, the gateway also answers `GET /metrics` on that
 | --- | --- | --- |
 | `llm_gateway_requests_total` | `path`, `status`, `result` | Requests under `/v1` that have ended |
 | `llm_gateway_first_text_seconds` | `version`, `outcome` | Histogram of the time until the first piece with text, for streamed answers. `outcome` is how the chat ended |
-| `llm_gateway_chat_seconds` | `version`, `outcome` | Histogram of the total time of each chat that ended while a version counted its prompt or after it got a slot. `outcome` is `complete`, `failed`, `timed_out` or `hung_up`, as `status` in the usage log, which has only the chats that got a slot. A chat that the model refuses with 400 is not here, because the request is at fault and not the version |
+| `llm_gateway_chat_seconds` | `version`, `outcome` | Histogram of the total time of each chat that ended while a version counted its prompt or after it got a slot. `outcome` is `complete`, `failed`, `timed_out` or `hung_up`, as `status` in the usage log, which has only the chats that got a slot. A chat that the model refuses with 400 is not here, because the request is at fault and not the version. Neither is a chat that ran out of time after its client used more than a tenth of `GATEWAY_MAX_SECONDS` to send it |
 | `llm_gateway_tokens_total` | `version`, `kind` | Tokens that the model server reported. `kind` is `prompt` or `answer` |
 | `llm_platform_running_chats` | | Slots that are taken on the whole platform |
 | `llm_platform_waiting_chats` | | Chats in the platform's queue, and one more while a place is kept for a client that was refused |
@@ -174,7 +174,8 @@ With `GATEWAY_METRICS_PORT` set, the gateway also answers `GET /metrics` on that
 - `path` is `/v1/models`, `/v1/chat/completions` or `other`. `status` is the gateway's answer, or `none` if the client left before the gateway had one. `result` is `complete`, `hung_up` or the code of the error, such as `platform_full`. A path that does not exist gives `not_found`, a wrong method `method_not_allowed`, and a fault in the gateway `internal_error`.
 - `hung_up` is only for chats: the key was right, and the client left before the answer was ready or while it was streamed. Every other request counts with the answer that the gateway had for it, also when the client had left by then and never got it. These are the model list, an unknown path, and a request or chat that is refused.
 - A stream that breaks after it began has `status` 200 and `result` `model_timeout` or `model_unavailable`. So count errors by `result`, not by `status`.
-- Both times start when the gateway has checked the key, so they include the time in the queue.
+- Both times start when the gateway has the whole request, so they include the time in the queue and not the time that the client takes to send it.
+- `process_start_time_seconds` is when the gateway started, in seconds since 1970. The release controller sees a restart by it.
 - The token counter leaves out a chat whose usage is unknown. The usage log charges such a chat its whole reservation, so the two can differ.
 - `version` is the [model version](#model-versions) that worked for the chat when it ended. If the candidate cannot count and the active version answers, the chat counts only for the active one. No metric names a key or a team. The usage log has the numbers per team.
 - Metrics that start with `llm_gateway_` are for one gateway and start from zero when it starts. Add them up with `sum`. The series of `llm_gateway_requests_total` are there with 0 from the start, because Prometheus does not see the growth of a series that appears with its first request. The series with a `version` appear at the first reading where the database answers and has the version in the table `release`, or with the version's first chat. They start at 0 only if that reading comes before that chat. A gateway that is told to stop serves its metrics until its last chat has ended.
@@ -621,7 +622,7 @@ controller:
 | Setting | Meaning |
 | --- | --- |
 | `version` | A name in [versions.json](../src/local_llm_platform/releases/versions.json) |
-| `failed` | The largest share of the chats that may fail or time out. A stream that breaks after it started has failed. A chat that the client leaves, and a request that the model refuses with 400, count for no version |
+| `failed` | The largest share of the chats that may fail or time out. A stream that breaks after it started has failed, and so has an answer with status 200 that is not whole. A chat that the client leaves, and a request that the model refuses with 400, count for no version |
 | `first_text` | The largest share of the complete streamed answers that may take over `after_seconds` to show text |
 | `total` | The largest share of the complete answers that may take over `after_seconds` |
 | `most_above_others_percent` | How many percentage points worse than the active version the candidate may be |
@@ -650,7 +651,7 @@ A stop at any step sends all chats back to the active version, and [the alert `R
 | `wrong_answers` | The quality test refused the version |
 | `not_ready` | A version did not answer in time, or the candidate was down |
 | `too_few_chats` | A step did not get enough chats in time |
-| `measurements_missing` | Prometheus or a gateway did not answer, or the previous version did not answer the fixed questions in time |
+| `measurements_missing` | Prometheus or a gateway did not answer, a gateway's measurements were old or not whole, or the previous version did not answer the fixed questions in time |
 | `request_not_possible` | The version is active already or is not pinned |
 | `changed_by_hand` | Somebody else changed the candidate or its share in the table `release` |
 

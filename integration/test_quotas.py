@@ -143,6 +143,28 @@ def test_many_requests_at_once_in_two_gateways_never_pass_a_limit(
     assert database.rows(team) == [settled] * 7
 
 
+def test_a_team_with_nothing_left_never_makes_the_model_count(
+    database: Database,
+    gateways: list[httpx2.Client],
+    model: httpx2.Client,
+) -> None:
+    key = database.new_team("nothing-left", 1, UNLIMITED, 1)
+    database.query(
+        "INSERT INTO queue (id, team, seen_at) "
+        "SELECT gen_random_uuid(), $1, now() - interval '1 minute' "
+        "FROM generate_series(1, 2)",
+        "nothing-left",
+    )
+
+    assert post(gateways[0], key).status_code == 200
+    refused = [refusal(post(each, key)) for each in gateways * 3]
+
+    assert {(status, code) for status, code, _ in refused} == {
+        (429, "requests_per_minute_reached"),
+    }
+    assert model.get("/calls").json()["counted"] == 1
+
+
 def test_the_keys_of_a_team_share_its_limits(
     database: Database,
     gateways: list[httpx2.Client],
@@ -255,7 +277,7 @@ def test_a_chat_counts_from_when_its_wait_for_the_lock_is_over(
 ) -> None:
     key = database_with_clock.new_team(
         "patient",
-        requests_per_minute=1,
+        requests_per_minute=2,
         tokens_per_day=20,
     )
     database_with_clock.show_time(MIDNIGHT - timedelta(seconds=59))
@@ -267,8 +289,8 @@ def test_a_chat_counts_from_when_its_wait_for_the_lock_is_over(
                 post,
                 gateway_with_clock,
                 key,
-                "one",
-                max_tokens=19,
+                "one two three",
+                max_tokens=17,
             )
             wait_for_blocked(database_with_clock, 1)
             database_with_clock.show_time(MIDNIGHT + timedelta(seconds=1))
@@ -282,6 +304,24 @@ def test_a_chat_counts_from_when_its_wait_for_the_lock_is_over(
         timedelta(seconds=-59),
         timedelta(seconds=1),
     ]
+
+
+def test_a_refusal_says_if_the_tokens_have_been_counted(
+    database_with_clock: DatabaseWithClock,
+    gateway_with_clock: httpx2.Client,
+) -> None:
+    key = database_with_clock.new_team("told", tokens_per_day=20)
+    database_with_clock.show_time(NOON)
+
+    def told(content: str, longest: int) -> str:
+        answer = post(gateway_with_clock, key, content, max_tokens=longest)
+        return answer.json()["error"]["message"]
+
+    assert "answer need at least 21 tokens" in told("one", 20)
+    assert "answer need 21 tokens" in told("one two three", 18)
+    assert post(gateway_with_clock, key, "one", max_tokens=1).status_code == 200
+    assert "2 are used or reserved and the request needs at least 20" in told("one", 19)
+    assert "2 are used or reserved and the request needs 19" in told("1 2 3", 16)
 
 
 def test_the_limit_with_the_longest_wait_is_named(

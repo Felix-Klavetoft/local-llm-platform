@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -19,15 +20,13 @@ from local_llm_platform.gateway.chat import (
 from local_llm_platform.gateway.errors import ErrorCode, GatewayError, invalid_key
 from local_llm_platform.gateway.metrics import RESULTS, Metrics
 from local_llm_platform.gateway.model_server import (
-    LAST_DATA,
     ModelServer,
     as_event,
-    has_text,
-    read_chunk,
+    model_error,
     read_usage,
     too_slow,
     whole_answer,
-    whole_events,
+    whole_chat,
 )
 from local_llm_platform.keys.quotas import (
     BUSY_SECONDS,
@@ -39,6 +38,7 @@ from local_llm_platform.keys.quotas import (
     QuotaReachedError,
     ReleaseChangedError,
     Settlement,
+    Standing,
     Tokens,
 )
 from local_llm_platform.keys.store import DatabaseDownError
@@ -55,6 +55,7 @@ EVENT_STREAM = b"text/event-stream; charset=utf-8"
 JSON = b"application/json"
 QUEUE_POLL_SECONDS = 0.25
 KEEP_SECONDS = 1
+LONGEST_UPLOAD_SHARE = 0.1
 
 type Refusal = (
     DatabaseDownError
@@ -69,6 +70,8 @@ logger = logging.getLogger("gateway")
 
 class Quotas(Protocol):
     async def find_release(self) -> Release: ...
+
+    async def find_standing(self, reservation: UUID, caller: Caller) -> Standing: ...
 
     async def keep_place(self, reservation: UUID) -> Release: ...
 
@@ -158,10 +161,12 @@ class Reply:
 
 @dataclass
 class Call:
+    body: bytes
     chat: ChatRequest
     caller: Caller
     reply: Reply
     came_at: float
+    is_upload_slow: bool
     reservation: UUID = field(default_factory=uuid4)
     has_place: bool = False
     version: str | None = None
@@ -229,21 +234,23 @@ def out_of_time(call: Call) -> GatewayError:
 
 async def pass_on(answer: httpx2.Response, call: Call) -> None:
     if not call.chat.stream:
-        content, call.usage = await whole_answer(answer)
+        content, call.usage, is_whole = await whole_answer(answer)
+        if not is_whole:
+            raise model_error()
         await call.reply.write(content)
         call.outcome = "complete"
         return
     has_error = False
-    async for event in whole_events(answer):
-        chunk = read_chunk(event.data)
+    async for event in whole_chat(answer):
+        chunk = event.chunk
         has_error = has_error or chunk.error is not None
         if chunk.is_usage_report:
             call.usage = read_usage(chunk.usage)
             if not call.chat.wants_usage:
                 continue
-        if call.first_text_at is None and has_text(event.data):
+        if call.first_text_at is None and chunk.has_text:
             call.first_text_at = asyncio.get_running_loop().time()
-        if has_error or event.data == LAST_DATA:
+        if has_error or event.is_last:
             await call.reply.hold_until_the_end(event.content)
         else:
             await call.reply.write(event.content)
@@ -265,10 +272,12 @@ class ChatCompletions:
         self.quotas = quotas
         self.slots = slots
         self.metrics = metrics
+        self.open_chats: defaultdict[str, set[UUID]] = defaultdict(set)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        came_at = asyncio.get_running_loop().time()
-        deadline = came_at + self.settings.max_seconds
+        clock = asyncio.get_running_loop()
+        began_at = clock.time()
+        deadline = began_at + self.settings.max_seconds
         try:
             async with asyncio.timeout_at(deadline):
                 body = await read_body(
@@ -283,6 +292,25 @@ class ChatCompletions:
                 ErrorCode.REQUEST_TIMEOUT,
                 "the request took too long to arrive",
             ) from None
+        came_at = clock.time()
+        chat = self.read_without_messages(body)
+        reply = Reply(send, EVENT_STREAM if chat.stream else JSON)
+        is_upload_slow = (
+            came_at - began_at > LONGEST_UPLOAD_SHARE * self.settings.max_seconds
+        )
+        call = Call(body, chat, scope["caller"], reply, came_at, is_upload_slow)
+        try:
+            is_answered = await run_until_hang_up(receive, self.answer(call, deadline))
+        finally:
+            scope["result"] = RESULTS[call.outcome]
+            try:
+                await self.finish(call)
+            finally:
+                self.open_chats[call.caller.team].discard(call.reservation)
+        if is_answered:
+            await reply.end()
+
+    def read_without_messages(self, body: bytes) -> ChatRequest:
         chat = parse_chat(body)
         if chat.model != self.settings.model_name:
             raise GatewayError(
@@ -291,15 +319,7 @@ class ChatCompletions:
                 "model",
             )
         check_answer_limit(chat, self.settings.max_answer_tokens)
-        reply = Reply(send, EVENT_STREAM if chat.stream else JSON)
-        call = Call(chat, scope["caller"], reply, came_at)
-        try:
-            is_answered = await run_until_hang_up(receive, self.answer(call, deadline))
-        finally:
-            scope["result"] = RESULTS[call.outcome]
-            await self.finish(call)
-        if is_answered:
-            await reply.end()
+        return chat.model_copy(update={"messages": []})
 
     async def answer(self, call: Call, deadline: float) -> None:
         try:
@@ -318,10 +338,13 @@ class ChatCompletions:
                 call.outcome = "hung_up"
             raise
         except (GatewayError, TimeoutError) as caught:
-            error = caught if isinstance(caught, GatewayError) else out_of_time(call)
+            is_late = isinstance(caught, TimeoutError)
+            error = out_of_time(call) if is_late else caught
             if error.status == HTTPStatus.GATEWAY_TIMEOUT:
                 call.outcome = "timed_out"
-            if error.code == ErrorCode.REFUSED_BY_MODEL:
+            if error.code == ErrorCode.REFUSED_BY_MODEL or (
+                is_late and call.is_upload_slow
+            ):
                 call.version = None
             if call.reply.started_at is None:
                 raise error from None
@@ -329,9 +352,13 @@ class ChatCompletions:
 
     async def reserve(self, call: Call) -> tuple[str, int]:
         try:
+            release = await self.take_place(call)
             while True:
-                with suppress(ReleaseChangedError):
-                    return await self.get_slot(call)
+                try:
+                    return await self.get_slot(call, release)
+                except ReleaseChangedError:
+                    call.version = None
+                    release = await self.quotas.find_release()
         except (
             DatabaseDownError,
             KeyRevokedError,
@@ -342,9 +369,16 @@ class ChatCompletions:
             call.has_place = False
             raise refuse(error) from None
 
-    async def get_slot(self, call: Call) -> tuple[str, int]:
-        call.version = None
-        choice, prompt_tokens = await self.choose_version(call)
+    async def take_place(self, call: Call) -> Release:
+        own_chats = self.open_chats[call.caller.team]
+        standing = await self.quotas.find_standing(call.reservation, call.caller)
+        standing.check(len(own_chats), call.chat.asked_tokens or 1)
+        own_chats.add(call.reservation)
+        call.chat = parse_chat(call.body)
+        return standing.release
+
+    async def get_slot(self, call: Call, release: Release) -> tuple[str, int]:
+        choice, prompt_tokens = await self.choose_version(call, release)
         call.version = None
         answer_tokens = fit_answer(
             call.chat,
@@ -363,8 +397,11 @@ class ChatCompletions:
                 return choice.version, answer_tokens
             await asyncio.sleep(QUEUE_POLL_SECONDS)
 
-    async def choose_version(self, call: Call) -> tuple[Choice, int]:
-        release = await self.quotas.find_release()
+    async def choose_version(
+        self,
+        call: Call,
+        release: Release,
+    ) -> tuple[Choice, int]:
         if release.candidate and randbelow(100) < release.candidate_share:
             choice = Choice(release.candidate, release)
             try:

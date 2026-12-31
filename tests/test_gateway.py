@@ -6,8 +6,10 @@ import socket
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from functools import cache
+from itertools import islice
 from pathlib import Path
 from typing import Any, NamedTuple
 from uuid import UUID, uuid4
@@ -28,13 +30,16 @@ from local_llm_platform.gateway.slots import Slots
 from local_llm_platform.keys.quotas import (
     Caller,
     KeyRevokedError,
+    Limits,
     OverWholeQuotaError,
     PlatformChats,
     PlatformFullError,
     QuotaReachedError,
     ReleaseChangedError,
     Settlement,
+    Standing,
     Tokens,
+    Usage,
 )
 from local_llm_platform.keys.store import DatabaseDownError
 from local_llm_platform.releases.state import Choice, Release
@@ -69,12 +74,16 @@ class StandInStore:
         self.is_stuck = False
         self.finding_error: Exception | None = None
         self.choosing = 0
+        self.standings = 0
+        self.late = 0
         self.tries = 0
         self.kept: list[UUID] = []
         self.refusal: Exception | None = None
         self.settling_error: Exception | None = None
         self.chats: PlatformChats | None = PlatformChats(0, 0, 4)
         self.release = Release(ACTIVE, None, 0)
+        self.limits = Limits(60, 100_000, 100)
+        self.usage = Usage(None, 0, 42, 0)
         self.versions: list[str] = []
 
     @asynccontextmanager
@@ -103,6 +112,19 @@ class StandInStore:
         if self.finding_error:
             raise self.finding_error
         return self.release
+
+    async def find_standing(self, reservation: UUID, caller: Caller) -> Standing:
+        assert (reservation in self.reserved, caller) == (False, CALLER)
+        release = await self.find_release()
+        chats_now = self.usage.chats_now + len(self.slots)
+        usage = self.usage._replace(chats_now=chats_now)
+        self.standings += 1
+        number = self.standings
+        while True:
+            if number != self.late:
+                break
+            await asyncio.sleep(0.01)
+        return Standing(release, self.limits, usage)
 
     async def keep_place(self, reservation: UUID) -> Release:
         self.kept.append(reservation)
@@ -679,6 +701,12 @@ def test_a_body_that_never_arrives_gives_408(start_gateway: StartGateway) -> Non
     assert status_line.split()[1] == b"408"
 
 
+CUT_OFF = (
+    '{"choices": [{"message": {"content": "one"}, "finish_reason": "abort"}],'
+    ' "usage": {"prompt_tokens": 3, "completion_tokens": 4}}'
+)
+
+
 @pytest.mark.parametrize(
     ("content", "mode", "settled"),
     [
@@ -691,6 +719,7 @@ def test_a_body_that_never_arrives_gives_408(start_gateway: StartGateway) -> Non
         ("error", STREAM, ("failed", None)),
         ("crash", WHOLE, ("failed", None)),
         ("cut", STREAM, ("failed", None)),
+        (f"raw {CUT_OFF}", WHOLE, ("failed", Tokens(3, 4))),
         ("status 400", WHOLE, ("failed", None)),
         ("status 504", WHOLE, ("timed_out", None)),
         ("wait", WHOLE, ("timed_out", None)),
@@ -767,6 +796,155 @@ def test_a_request_without_a_reservation_never_reaches_the_model(
     assert (response.status_code, error_code(response), retry_after) == answer
     assert chat_calls(model) == []
     assert store.settled == []
+
+
+@pytest.mark.parametrize(
+    ("usage", "refusal"),
+    [
+        (
+            Usage(30, 0, 42, 0),
+            (
+                "requests_per_minute_reached",
+                "30",
+                "the team may start 60 requests per minute",
+            ),
+        ),
+        (
+            Usage(30, 99_990, 42, 100),
+            (
+                "tokens_per_day_reached",
+                "42",
+                "99990 are used or reserved and the request needs at least 11",
+            ),
+        ),
+        (
+            Usage(None, 0, 42, 100),
+            (
+                "concurrent_requests_reached",
+                "5",
+                "the team may have 100 chats at once, running or waiting",
+            ),
+        ),
+    ],
+)
+def test_a_team_with_nothing_left_is_refused_before_its_chat_is_counted(
+    start_gateway: StartGateway,
+    store: StandInStore,
+    model: httpx2.Client,
+    usage: Usage,
+    refusal: tuple[str, str, str],
+) -> None:
+    code, retry_after, message = refusal
+    store.usage = usage
+
+    response = post(start_gateway(), ask(max_tokens=10))
+
+    assert response.status_code == 429
+    assert error_code(response) == code
+    assert response.headers["retry-after"] == retry_after
+    assert f"{message}, try again" in response.json()["error"]["message"]
+    assert model.get("/calls").json()["counted"] == 0
+
+
+def test_no_more_chats_of_a_team_wait_to_be_counted_than_it_may_have_at_once(
+    start_gateway: StartGateway,
+    store: StandInStore,
+    model: httpx2.Client,
+) -> None:
+    store.limits = store.limits._replace(concurrent_requests=2)
+
+    with ThreadPoolExecutor(20) as threads:
+        asked = [
+            threads.submit(post, start_gateway(), ask("uncounted")) for _ in range(20)
+        ]
+        refused = [each.result() for each in islice(as_completed(asked, 10), 18)]
+        wait_for_open_calls(model, 2)
+        counted = model.get("/calls").json()["counted"]
+        model.post("/release")
+
+    assert counted == 2
+    assert {error_code(each) for each in refused} == {"concurrent_requests_reached"}
+    assert {each.json()["error"]["message"] for each in refused} == {
+        "the team may have 2 chats at once, running or waiting, try again in 5 seconds",
+    }
+    assert sorted(each.result().status_code for each in asked) == [200] * 2 + [429] * 18
+    assert post(start_gateway(), ask()).status_code == 200
+
+
+def test_a_chat_that_is_counted_again_keeps_its_place_among_those_of_its_team(
+    stage: Stage,
+) -> None:
+    gateway, store, model = stage.measured.gateway, stage.store, stage.model
+    store.limits = store.limits._replace(concurrent_requests=1)
+    store.refusal = ReleaseChangedError()
+
+    with ThreadPoolExecutor(1) as threads:
+        first = threads.submit(post, gateway, ask())
+        wait_until(lambda: store.tries > 0)
+        stage.shift(100)
+        wait_for_open_calls(model, 1)
+        counted = model.get("/calls").json()["counted"]
+        second = post(gateway, ask())
+        store.refusal = None
+        stage.go_on()
+
+    assert (second.status_code, error_code(second)) == (
+        429,
+        "concurrent_requests_reached",
+    )
+    assert model.get("/calls").json()["counted"] == counted
+    assert first.result().status_code == 200
+    store.slots.clear()
+    assert post(gateway, ask()).status_code == 200
+
+
+@pytest.mark.parametrize("is_full", [True, False])
+def test_a_late_answer_from_the_database_misses_no_chat_of_the_gateway(
+    start_gateway: StartGateway,
+    store: StandInStore,
+    model: httpx2.Client,
+    *,
+    is_full: bool,
+) -> None:
+    gateway = start_gateway()
+    store.limits = store.limits._replace(concurrent_requests=1)
+    store.release = Release(ACTIVE, fake_model.CANDIDATE, 100)
+    store.is_full = is_full
+    model.put(f"/hanging-version/{fake_model.CANDIDATE}")
+
+    with ThreadPoolExecutor(1) as threads, open_chat(gateway, ask("wait")):
+        wait_for_open_calls(model, 1)
+        store.late = 2
+        second = threads.submit(post, gateway, ask())
+        wait_until(lambda: store.standings == 2)
+        model.post("/release")
+        wait_until(lambda: store.tries > 0)
+        store.late, store.is_full = 0, False
+        assert second.result().status_code == 429
+        assert error_code(second.result()) == "concurrent_requests_reached"
+
+
+@pytest.mark.parametrize("changes", [{}, {"max_answer_tokens": "19"}])
+def test_chats_that_never_overlap_do_not_fill_the_limit_of_a_team_together(
+    start_gateway: StartGateway,
+    store: StandInStore,
+    model: httpx2.Client,
+    changes: dict[str, str],
+) -> None:
+    gateway, first_gateway = start_gateway(), start_gateway(**changes)
+    store.limits = store.limits._replace(concurrent_requests=2)
+    store.late = 2
+
+    with ThreadPoolExecutor(1) as threads:
+        with open_chat(first_gateway, ask("wait")):
+            wait_for_open_calls(model, 1)
+            asked = threads.submit(post, gateway, ask())
+            wait_until(lambda: store.standings == 2)
+        wait_until(lambda: not store.slots)
+        with open_chat(gateway, ask("wait")):
+            wait_for_open_calls(model, 1)
+            store.late = 0
+            assert asked.result().status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -1247,6 +1425,117 @@ def test_the_state_of_a_chat_decides_how_it_ends(
         request_count(status, result) | ({chat: 1} if counted_for else {}),
     )
     assert len(stage.store.settled) == gives_back_its_place
+
+
+TEXT = '{"choices": [{"delta": {"content": "one"}}]}'
+ENDED = '{"choices": [{"delta": {}, "finish_reason": "stop"}]}'
+ENDED_ANOTHER = '{"choices": [{"index": 1, "delta": {}, "finish_reason": "stop"}]}'
+WHOLE_TEXT = '{"message": {"content": "one"}, "finish_reason": "stop"}'
+
+
+def as_stream(*events: str) -> str:
+    return "".join(f"data: {event}\n\n" for event in events)
+
+
+@pytest.mark.parametrize(
+    ("answer", "mode"),
+    [
+        ("made-up text", WHOLE),
+        ("{}", WHOLE),
+        ("[]", WHOLE),
+        ('{"error": {"message": "made-up error"}}', WHOLE),
+        ('{"choices": []}', WHOLE),
+        ('{"choices": [{}]}', WHOLE),
+        ('{"choices": [{"message": {"content": "one"}}]}', WHOLE),
+        (f'{{"choices": [{WHOLE_TEXT.replace("stop", "error")}]}}', WHOLE),
+        (f'{{"choices": [{WHOLE_TEXT.replace('"one"', "null")}]}}', WHOLE),
+        (f'{{"choices": [{WHOLE_TEXT}], "error": {{}}}}', WHOLE),
+        ("{}", STREAM),
+        (as_stream("[DONE]"), STREAM),
+        (as_stream("{}", "[DONE]"), STREAM),
+        (as_stream(TEXT, "[DONE]"), STREAM),
+        (as_stream(TEXT, '{"choices": [{"del', ENDED, "[DONE]"), STREAM),
+        (as_stream(TEXT, "[]", ENDED, "[DONE]"), STREAM),
+        (as_stream(TEXT, '{"choices": [{}]}', ENDED, "[DONE]"), STREAM),
+        (as_stream(TEXT, ENDED.replace("stop", "error"), "[DONE]"), STREAM),
+        (as_stream(TEXT, ENDED_ANOTHER, "[DONE]"), STREAM),
+    ],
+)
+def test_an_answer_with_status_200_and_no_whole_chat_in_it_has_failed(
+    measured: MeasuredGateway,
+    answer: str,
+    mode: Json,
+) -> None:
+    response = post(measured.gateway, ask(f"raw {answer}", **mode))
+
+    if response.status_code == 200:
+        *_, last = events(response)
+        assert json.loads(last)["error"]["code"] == "model_unavailable"
+    else:
+        assert response.status_code == 502
+        assert error_code(response) == "model_unavailable"
+    counted = {k: v for k, v in measured.new_counts().items() if k.startswith("chat")}
+    assert counted == chat_count("failed")
+
+
+@pytest.mark.parametrize(
+    ("answer", "mode"),
+    [
+        (f'{{"choices": [{WHOLE_TEXT}]}}', WHOLE),
+        (f'{{"choices": [{WHOLE_TEXT.replace("stop", "length")}]}}', WHOLE),
+        (f'{{"choices": [{WHOLE_TEXT.replace("one", "")}]}}', WHOLE),
+        (f": ping\n\n{as_stream(TEXT, ENDED, '[DONE]')}", STREAM),
+        (as_stream(ENDED, '{"choices": [], "usage": {}}', "[DONE]"), STREAM),
+    ],
+)
+def test_a_whole_answer_in_another_form_is_complete(
+    measured: MeasuredGateway,
+    answer: str,
+    mode: Json,
+) -> None:
+    assert post(measured.gateway, ask(f"raw {answer}", **mode)).status_code == 200
+
+    counted = {k: v for k, v in measured.new_counts().items() if k.startswith("chat")}
+    assert counted == chat_count("complete")
+
+
+@pytest.mark.parametrize(
+    "count",
+    ["true", "-1", '"5"', "5.5", "5.0", "null", "1e999", "2147483648"],
+)
+def test_a_token_count_that_is_no_whole_number_is_an_error_from_the_model(
+    start_gateway: StartGateway,
+    store: StandInStore,
+    count: str,
+) -> None:
+    good = post(start_gateway(), ask('count {"count": 5}', max_tokens=9))
+    response = post(start_gateway(), ask(f'count {{"count": {count}}}'))
+
+    assert good.status_code == 200
+    assert response.status_code == 502
+    assert error_code(response) == "model_unavailable"
+    assert list(store.reserved.values()) == [Tokens(5, 9)]
+
+
+@pytest.mark.parametrize(
+    ("content", "end", "counted_for"),
+    [("one", DONE, "complete"), ("wait", LATE, None)],
+)
+def test_the_time_of_a_slow_upload_does_not_count_for_the_version(
+    measured: MeasuredGateway,
+    content: str,
+    end: tuple[str, str],
+    counted_for: str | None,
+) -> None:
+    with open_chat(measured.gateway, ask(content), missing_bytes=1) as client:
+        time.sleep(0.6)
+        client.sendall(b" ")
+        assert client.recv(1)
+
+    chat = f'chat_seconds_count{{outcome="{counted_for}",version="{ACTIVE}"}}'
+    measured.wait_for_ends(request_count(*end) | ({chat: 1} if counted_for else {}))
+    seconds = chat.replace("_count", "_sum")
+    assert measured.new().get(seconds, 0) < 0.5
 
 
 def test_a_fault_in_the_gateway_after_the_answer_began_counts_as_an_error(

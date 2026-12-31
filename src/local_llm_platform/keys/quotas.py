@@ -1,12 +1,15 @@
 from datetime import timedelta
 from typing import Literal, NamedTuple
 
+lazy from local_llm_platform.releases.state import Release
+
 LONGEST_REQUEST = timedelta(minutes=30)
 ABANDONED_AFTER = 2 * LONGEST_REQUEST
 KEPT_FOR = timedelta(days=30)
 LOST_AFTER = timedelta(seconds=5)
 ASK_AFTER = timedelta(seconds=10)
 BUSY_SECONDS = 5
+FEWEST_PROMPT_TOKENS = 1
 TOLD_TO_WAIT = timedelta(seconds=BUSY_SECONDS)
 KEEPS_TURN_FOR = 2 * TOLD_TO_WAIT
 
@@ -88,11 +91,33 @@ class ReleaseChangedError(Exception):
     pass
 
 
-def check_quota(limits: Limits, usage: Usage, tokens: Tokens) -> None:
+class Standing(NamedTuple):
+    release: Release
+    limits: Limits
+    usage: Usage
+
+    def check(self, chats_in_gateway: int, answer_tokens: int) -> None:
+        chats_now = max(self.usage.chats_now, chats_in_gateway)
+        check_quota(
+            self.limits,
+            self.usage._replace(chats_now=chats_now),
+            Tokens(FEWEST_PROMPT_TOKENS, answer_tokens),
+            is_counted=False,
+        )
+
+
+def check_quota(
+    limits: Limits,
+    usage: Usage,
+    tokens: Tokens,
+    *,
+    is_counted: bool = True,
+) -> None:
     needed = sum(tokens)
+    need = f"{needed}" if is_counted else f"at least {needed}"
     if needed > limits.tokens_per_day:
         message = (
-            f"the messages and the longest answer need {needed} tokens, and the team "
+            f"the messages and the longest answer need {need} tokens, and the team "
             f"may use {limits.tokens_per_day} in a whole day"
         )
         raise OverWholeQuotaError(message)
@@ -109,7 +134,7 @@ def check_quota(limits: Limits, usage: Usage, tokens: Tokens) -> None:
     if usage.tokens_today + needed > limits.tokens_per_day:
         message = (
             f"the team may use {limits.tokens_per_day} tokens per UTC day, "
-            f"{usage.tokens_today} are used or reserved and the request needs {needed}"
+            f"{usage.tokens_today} are used or reserved and the request needs {need}"
         )
         reached.append(
             QuotaReachedError("tokens_per_day", message, usage.seconds_to_midnight),
@@ -117,7 +142,7 @@ def check_quota(limits: Limits, usage: Usage, tokens: Tokens) -> None:
     if usage.chats_now >= limits.concurrent_requests:
         message = (
             f"the team may have {limits.concurrent_requests} chats at once, "
-            "running or in the queue"
+            "running or waiting"
         )
         reached.append(QuotaReachedError("concurrent_requests", message, BUSY_SECONDS))
     if reached:

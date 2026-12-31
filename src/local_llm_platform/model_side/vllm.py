@@ -6,9 +6,10 @@ import socket
 import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 import httpx2
+from pydantic import BaseModel, Field, ValidationError
 
 if TYPE_CHECKING:
     from asyncio.subprocess import Process
@@ -35,6 +36,10 @@ exec "$@" 3<&-
 
 class StillRunningError(Exception):
     pass
+
+
+class TokenCount(BaseModel):
+    count: Annotated[int, Field(strict=True, ge=0)]
 
 
 def model_folder(home: Path, version: ModelVersion) -> Path:
@@ -211,10 +216,11 @@ async def _start(
 async def wait_until_ready(client: httpx2.AsyncClient) -> None:
     prompt = {"model": SERVED_NAME, "prompt": "Ready?"}
     while True:
-        with suppress(httpx2.HTTPError):
+        with suppress(httpx2.HTTPError, ValidationError):
             health = await client.get("/health")
             count = await client.post("/tokenize", json=prompt)
             if health.is_success and count.is_success:
+                TokenCount.model_validate_json(count.content)
                 return
         await asyncio.sleep(READY_POLL_SECONDS)
 

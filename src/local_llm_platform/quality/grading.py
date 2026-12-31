@@ -2,6 +2,7 @@ import json
 import re
 import unicodedata
 from decimal import Decimal
+from itertools import groupby
 from typing import Literal, NotRequired, TypedDict
 
 
@@ -60,8 +61,16 @@ def _answer_line(reply: str) -> str:
     return value
 
 
+def _is_mark(character: str) -> bool:
+    return character.isnumeric() and not character.isdecimal()
+
+
 def _plain(text: str, *, keep_case: bool = False) -> str:
-    text = unicodedata.normalize("NFKC", text)
+    text = "".join(
+        each if is_mark else unicodedata.normalize("NFKC", each)
+        for is_mark, group in groupby(text, _is_mark)
+        for each in ["".join(group)]
+    )
     if not keep_case:
         text = text.casefold()
     text = re.sub(r"\$(.*)\$", r"\1", text)

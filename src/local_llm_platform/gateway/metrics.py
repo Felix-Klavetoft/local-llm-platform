@@ -1,4 +1,5 @@
 import logging
+import time
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Protocol, get_args
 
@@ -51,6 +52,11 @@ class Metrics:
     def __init__(self) -> None:
         disable_created_metrics()
         self.registry = CollectorRegistry()
+        Gauge(
+            "process_start_time_seconds",
+            "When this gateway began to count, in seconds since 1970.",
+            registry=self.registry,
+        ).set(time.time())
         self.requests = Counter(
             "llm_gateway_requests",
             "Requests under /v1 that ended in this gateway.",
@@ -59,14 +65,14 @@ class Metrics:
         )
         self.first_text = Histogram(
             "llm_gateway_first_text_seconds",
-            "From the key check to the first text of a streamed answer.",
+            "From the whole request to the first text of a streamed answer.",
             ["version", "outcome"],
             buckets=SECONDS,
             registry=self.registry,
         )
         self.chat_seconds = Histogram(
             "llm_gateway_chat_seconds",
-            "From the key check to the end of a chat that reached a version.",
+            "From the whole request to the end of a chat that reached a version.",
             ["version", "outcome"],
             buckets=SECONDS,
             registry=self.registry,

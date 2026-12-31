@@ -56,6 +56,7 @@ class ModelCrashedError(Exception):
 class Calls:
     def __init__(self) -> None:
         self.received: list[Json] = []
+        self.counted = 0
         self.open = 0
         self.released = asyncio.Event()
         self.generations: dict[str, str] = {}
@@ -225,11 +226,16 @@ async def send_pieces(chat: Chat, released: asyncio.Event) -> AsyncGenerator[byt
 def add_controls(app: FastAPI, calls: Calls) -> None:
     @app.get("/calls")
     def show_calls() -> Json:
-        return {"received": calls.received, "open": calls.open}
+        return {
+            "received": calls.received,
+            "counted": calls.counted,
+            "open": calls.open,
+        }
 
     @app.delete("/calls")
     async def forget_calls() -> None:
         calls.received.clear()
+        calls.counted = 0
         calls.released.clear()
         calls.status_of_generations = HTTPStatus.OK
         calls.stopped_version = ""
@@ -288,6 +294,9 @@ def add_health_and_counting(app: FastAPI, calls: Calls) -> None:
         prompt: Prompt,
         version: str,
     ) -> Json | Response:
+        calls.counted += 1
+        if prompt.last_words[0] == "count":
+            return Response(" ".join(prompt.last_words[1:]))
         if version == calls.hanging_version or prompt.last_words[0] == "uncounted":
             await wait_for_release(calls, request)
         if version == calls.stopped_version:
@@ -326,6 +335,9 @@ def create_app() -> FastAPI:
                 calls.generations[generation] = "ended"
                 error = {"error": {"message": " ".join(words)}}
                 return JSONResponse(error, HTTPStatus(int(status)))
+            case ["raw", *words]:
+                calls.generations[generation] = "ended"
+                return Response(" ".join(words))
             case ["wait", *_]:
                 with calls.generate(generation):
                     await wait_for_disconnect(request)
