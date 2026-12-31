@@ -283,7 +283,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Time of a whole chat",
-      "description": "From the key check to the end, with the wait in the queue. There is no line when there was nothing to measure.",
+      "description": "From when the gateway has the whole request to the end, with the wait in the queue. There is no line when there was nothing to measure.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -552,7 +552,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Right answers in the quality test, of 50",
-      "description": "The latest test of each model version. Empty before the first release.",
+      "description": "The latest whole test of each model version. Empty before the first release.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

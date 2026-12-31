@@ -2,4 +2,4 @@ apiVersion: v2
 name: local-llm-platform
 description: The gateway of local-llm-platform and its PostgreSQL
 type: application
-version: 0.1.0
+version: 0.1.1
