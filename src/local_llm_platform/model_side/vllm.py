@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import os
 import signal
 import socket
@@ -32,6 +33,8 @@ exec 3<&0 </dev/null
 { read -r _ <&3; kill -9 0; } &
 exec "$@" 3<&-
 """
+
+logger = logging.getLogger("model side")
 
 
 class StillRunningError(Exception):
@@ -142,14 +145,20 @@ async def wait_until_none_is_left(state_folder: Path, port: int) -> None:
 
 
 def _forget(group_file: Path) -> None:
-    group_file.unlink(missing_ok=True)
+    try:
+        group_file.unlink(missing_ok=True)
+    except OSError as error:
+        logger.warning("the file of a vLLM that has ended stays: %s", error)
 
 
 def _write(group_file: Path, group: int) -> None:
-    group_file.parent.mkdir(parents=True, exist_ok=True)
     unfinished = group_file.with_name(f".{group_file.name}")
-    unfinished.write_text(str(group))
-    unfinished.replace(group_file)
+    try:
+        group_file.parent.mkdir(parents=True, exist_ok=True)
+        unfinished.write_text(str(group))
+        unfinished.replace(group_file)
+    except OSError as error:
+        raise OSError(error.errno, error.strerror, str(group_file)) from None
 
 
 @asynccontextmanager

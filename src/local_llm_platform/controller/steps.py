@@ -120,7 +120,9 @@ class Controller:
 
     async def _test(self, now: Progress) -> Decision:
         verdict = await self._model.test_quality(now.candidate)
-        right = sum(answer.grade == "right" for answer in verdict.answers)
+        right = None
+        if verdict.has_ended:
+            right = sum(answer.grade == "right" for answer in verdict.answers)
         if verdict.result == "refused":
             return Stop(Reason.WRONG_ANSWERS, "; ".join(verdict.reasons), right)
         return Passed(right_answers=right)

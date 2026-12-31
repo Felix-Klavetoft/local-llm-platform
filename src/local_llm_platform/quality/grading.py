@@ -91,9 +91,9 @@ def _json(reply: str) -> str | None:
     block = CODE_BLOCK.fullmatch(reply.strip())
     try:
         value = json.loads(block[1] if block else reply, parse_float=_float)
-    except ValueError:
+        return json.dumps(value, sort_keys=True)
+    except ValueError, RecursionError:
         return None
-    return json.dumps(value, sort_keys=True)
 
 
 def _float(text: str) -> float:

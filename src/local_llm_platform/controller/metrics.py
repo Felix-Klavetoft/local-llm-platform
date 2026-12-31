@@ -32,14 +32,17 @@ class Metrics:
         )
         self._right_answers = Gauge(
             "llm_release_right_answers",
-            "Right answers in a model version's latest quality test.",
+            "Right answers in a model version's latest whole quality test.",
             ["version"],
             registry=self._registry,
         )
 
-    def show(self, shown: Shown) -> None:
+    def clear(self) -> None:
         for gauge in (self._share, self._stopped, self._right_answers):
             gauge.clear()
+
+    def show(self, shown: Shown) -> None:
+        self.clear()
         for version, share in shown.shares.items():
             self._share.labels(version).set(share)
         if shown.stopped:

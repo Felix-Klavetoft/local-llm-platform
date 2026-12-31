@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 FINISH_SECONDS = 10
 ORDERS_SECONDS = 5
+HIGHEST_PORT = 65535
 KEY = re.compile(r"[!-~]{32,}")
 
 logger = logging.getLogger("model side")
@@ -78,6 +79,10 @@ def main() -> None:
         "tokens of a short prompt, before a restart",
     )
     arguments = parser.parse_args()
+    if not 0 <= arguments.port <= HIGHEST_PORT:
+        parser.error(f"--port has to be from 0 to {HIGHEST_PORT}")
+    if min(arguments.time_limit, arguments.stop_limit) < 1:
+        parser.error("--time-limit and --stop-limit have to be at least 1 second")
     relay_key = _read_key("RELAY_KEY")
     orders_key = "" if arguments.alone else _read_key("SUPERVISOR_KEY")
     if orders_key == relay_key:

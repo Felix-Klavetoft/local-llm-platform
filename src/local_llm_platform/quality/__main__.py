@@ -7,7 +7,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TextIO
 
 import httpx2
 from pydantic import BaseModel, HttpUrl, TypeAdapter, ValidationError
@@ -23,6 +23,7 @@ from local_llm_platform.quality.approval import (
 
 KEY = re.compile(r"[!-~]+")
 SHOWN_CHARACTERS = 80
+NOT_SAVED = 3
 
 
 class Report(BaseModel):
@@ -43,7 +44,8 @@ def main() -> None:
         prog="python -m local_llm_platform.quality",
         description="Ask a model version the 50 held-back questions and say if it is "
         "approved. The model server's key is read from QUALITY_MODEL_KEY.",
-        epilog="Exit code 0: approved. 1: refused. 2: the test did not start.",
+        epilog="Exit code 0: approved. 1: refused. 2: the test did not start. "
+        "3: the test ended, but the report was not saved.",
     )
     parser.add_argument("url", type=_address, help="the model server's address")
     parser.add_argument("model", help="the model's name in each request")
@@ -61,13 +63,25 @@ def main() -> None:
         file = arguments.report.open("x", encoding="utf-8")
     except OSError as error:
         parser.error(f"cannot make the report: {error}")
-    with file:
-        report = asyncio.run(
-            _test(arguments.url, key, arguments.model, arguments.version),
-        )
-        file.write(report.model_dump_json(indent=2) + "\n")
-    sys.stdout.write(_summary(report) + f"report: {arguments.report}\n")
+    report = asyncio.run(
+        _test(arguments.url, key, arguments.model, arguments.version),
+    )
+    problem = _save(report, file)
+    sys.stdout.write(_summary(report))
+    if problem:
+        sys.stderr.write(f"the report was not saved in {arguments.report}: {problem}\n")
+        sys.exit(NOT_SAVED)
+    sys.stdout.write(f"report: {arguments.report}\n")
     sys.exit(report.result != "approved")
+
+
+def _save(report: Report, file: TextIO) -> str | None:
+    try:
+        with file:
+            file.write(report.model_dump_json(indent=2) + "\n")
+    except OSError as error:
+        return error.strerror or repr(error)
+    return None
 
 
 def _address(text: str) -> str:

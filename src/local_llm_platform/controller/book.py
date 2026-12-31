@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -47,6 +48,8 @@ FROM release LEFT JOIN release_requests ON result IS NULL
 """
 
 FIND_TAKEN = "SELECT number FROM release_requests"
+
+FIND_REQUESTS = "SELECT number, request FROM release_requests"
 
 TAKE = "INSERT INTO release_requests (number, request) VALUES ($1, $2)"
 
@@ -150,10 +153,11 @@ class Shown(NamedTuple):
 class ReleaseBook:
     def __init__(self, connection: Connection, owner: int) -> None:
         self._connection = connection
+        self._lock = asyncio.Lock()
         self.owner = owner
 
     async def read(self) -> Progress | None:
-        async with _in_time(self._connection):
+        async with self._turn():
             [row] = await self._connection.fetch(READ)
         phase, share, active, running, number, request, baseline, *others = row
         if number is None:
@@ -175,8 +179,18 @@ class ReleaseBook:
             != (stage, None if stage == STAGES[0] else wanted.version),
         )
 
+    async def find_replaced(self, requests: Requests) -> set[int]:
+        async with self._turn():
+            taken = await self._connection.fetch(FIND_REQUESTS)
+        return {
+            number
+            for number, request in taken
+            if number in requests
+            and json.loads(request) != requests[number].model_dump()
+        }
+
     async def take_next(self, requests: Requests) -> int | None:
-        async with _in_time(self._connection):
+        async with self._turn():
             taken = {number for (number,) in await self._connection.fetch(FIND_TAKEN)}
             waiting = requests.keys() - taken
             if not waiting or await self._phase() != "steady":
@@ -241,7 +255,7 @@ class ReleaseBook:
             )
 
     async def show(self) -> Shown:
-        async with _in_time(self._connection):
+        async with self._turn():
             [(active, candidate, share)] = await self._connection.fetch(SHOW_SHARE)
             last = await self._connection.fetchrow(FIND_LAST_ENDED)
             tested = await self._connection.fetch(FIND_RIGHT_ANSWERS)
@@ -255,8 +269,13 @@ class ReleaseBook:
         return await self._connection.fetchval("SELECT phase FROM release")
 
     @asynccontextmanager
+    async def _turn(self) -> AsyncGenerator[None]:
+        async with self._lock, _in_time(self._connection):
+            yield
+
+    @asynccontextmanager
     async def _transaction(self) -> AsyncGenerator[None]:
-        async with _in_time(self._connection), self._connection.transaction():
+        async with self._turn(), self._connection.transaction():
             yield
 
 

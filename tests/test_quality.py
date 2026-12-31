@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -138,6 +140,55 @@ def test_a_question_without_an_answer_refuses_and_stops_the_test(
     assert report["reasons"] == [
         f"no answer to {first}, and the test stopped: {problem}",
     ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a limit for files")
+@pytest.mark.parametrize("model", ["right", "wrong"])
+def test_a_report_that_cannot_be_saved_leaves_the_result_in_the_output(
+    model_url: str,
+    tmp_path: Path,
+    model: str,
+) -> None:
+    report = tmp_path / "report.json"
+    variables = {
+        "QUALITY_MODEL_KEY": fake_candidate.KEY,
+        "PYTHON": sys.executable,
+        "MODULE": "local_llm_platform.quality",
+        "URL": model_url,
+        "MODEL": model,
+        "REPORT": str(report),
+    }
+    done = subprocess.run(
+        [
+            "/bin/sh",
+            "-c",
+            'ulimit -f 0; exec "$PYTHON" -m "$MODULE" "$URL" "$MODEL" 7 "$REPORT"',
+        ],
+        env=os.environ | variables,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    result, right = ("approved", 12) if model == "right" else ("refused", 0)
+    assert done.returncode == 3
+    assert done.stdout.startswith(f"{result}: {model}, version 7\n")
+    assert f"must be right: {right} of 12 right\n" in done.stdout
+    assert "report: " not in done.stdout
+    assert done.stderr == f"the report was not saved in {report}: File too large\n"
+
+
+def test_an_answer_that_is_nested_too_deep_to_read_is_wrong() -> None:
+    [question, *_] = [
+        question
+        for question in QUESTIONS["must_be_right"] + QUESTIONS["others"]
+        if question["kind"] == "json"
+    ]
+
+    assert is_right(question, fake_candidate.right_answer(question))
+    for depth in (1_000, 20_000, 200_000):
+        assert not is_right(question, "[" * depth)
+        assert not is_right(question, "[" * depth + "]" * depth)
 
 
 def test_a_key_that_the_server_repeats_is_not_shown(run_test: RunTest) -> None:

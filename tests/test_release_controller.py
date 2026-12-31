@@ -3,6 +3,7 @@ import json
 import time
 from typing import Any
 from unittest.mock import AsyncMock, create_autospec
+lazy from collections.abc import Awaitable, Callable
 
 import asyncpg
 import httpx2
@@ -32,8 +33,10 @@ from local_llm_platform.controller.steps import Controller
 from local_llm_platform.gateway.metrics import Metrics
 from local_llm_platform.keys.quotas import Outcome, Settlement
 from local_llm_platform.keys.store import DATABASE_ERRORS
+from local_llm_platform.quality.approval import Verdict, judge
 from local_llm_platform.releases.versions import read_pinned_versions
 from scripts import replay
+from tests.fake_model import RIGHT_ANSWERS
 
 REQUEST: dict[str, Any] = {
     "version": "made-up-2",
@@ -413,8 +416,9 @@ def advance(
     stage: Stage,
     seconds: float,
     *,
-    breaks_during_questions: bool,
+    breaks_during_questions: bool = False,
     trouble: Moment | None = None,
+    test_quality: Callable[[str], Awaitable[Verdict]] | None = None,
 ) -> AsyncMock:
     book: AsyncMock = create_autospec(ReleaseBook, instance=True)
     book.read.return_value = Progress(
@@ -442,6 +446,7 @@ def advance(
         return ALL_GOOD
 
     model.ask_all.side_effect = answer_questions
+    model.test_quality.side_effect = test_quality
     controller = Controller(book, model, prometheus, {}, read_pinned_versions())
     asyncio.run(controller.advance())
     return book
@@ -487,6 +492,35 @@ def test_a_step_that_is_done_too_late_stops_the_release(
     late.start_step.assert_not_awaited()
     [stop] = late.stop.await_args.args
     assert stop.reason == reason
+
+
+@pytest.mark.parametrize("answers", [0, 30, 49, 50])
+def test_only_a_quality_test_with_all_its_answers_gives_a_score(answers: int) -> None:
+    asked: list[str] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        [message] = json.loads(request.content)["messages"]
+        asked.append(message["content"])
+        text = {"content": RIGHT_ANSWERS[message["content"]]}
+        choices = [{"message": text, "finish_reason": "stop"}]
+        status = 200 if len(asked) <= answers else 500
+        return httpx2.Response(status, json={"choices": choices})
+
+    async def ask_all(version: str) -> Verdict:
+        async with httpx2.AsyncClient(
+            base_url="http://made-up",
+            transport=httpx2.MockTransport(answer),
+        ) as client:
+            return await judge(client, version)
+
+    book = advance(STAGES[2], 5, test_quality=ask_all)
+
+    if answers == len(RIGHT_ANSWERS):
+        book.start_step.assert_awaited_once_with(STAGES[3], CANDIDATE, None, 50)
+        return
+    [stop] = book.stop.await_args.args
+    assert (stop.reason, stop.right_answers) == ("wrong_answers", None)
+    assert stop.detail.endswith("the model server answered with status 500")
 
 
 SIGNED_IN = (

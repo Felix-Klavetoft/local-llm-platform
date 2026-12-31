@@ -13,7 +13,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 lazy import fcntl
 
 import httpx2
@@ -55,10 +55,15 @@ TOTAL_SECONDS = (0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30)
 POLL_SECONDS = 2
 SIGNAL_SECONDS = 0.1
 LONGEST_WAIT_SECONDS = 120
-NOT_REPLAYED = "The release was not replayed. The error above says why."
+NOT_REPLAYED = "The release was not replayed."
+NO_RESULT = (
+    "The replay has ended without the result of release {} of {}. If that release has "
+    "started, or starts later, the release controller runs it to its end."
+)
+NOT_READABLE = "kubectl gave no readable answer."
 NOT_TAKEN_BACK = (
-    "The error above stopped the clean-up. Revoke the key {} and lower the limits of "
-    "the team {} by hand. docs/reference.md says how, under Replay a release."
+    "The clean-up failed. Revoke the key {} and lower the limits of the team {} by "
+    "hand. docs/reference.md says how, under Replay a release."
 )
 FIND_TAKEN = """
 SELECT coalesce(
@@ -83,10 +88,27 @@ FROM release, release_requests WHERE number = {}
 """
 
 
+class ReplayError(Exception):
+    def __init__(self, cause: str, by_hand: str = "") -> None:
+        super().__init__(cause)
+        self.cause = cause
+        self.by_hand = by_hand
+
+    @property
+    def first_cause(self) -> str:
+        found = self.cause
+        earlier = self.__context__
+        while earlier:
+            if isinstance(earlier, ReplayError):
+                found = earlier.cause
+            earlier = earlier.__context__
+        return found
+
+
 def output(
     *command: str,
     start_new_session: bool = False,
-    failed: str = NOT_REPLAYED,
+    by_hand: str = "",
     signals: Sequence[int] = (),
     deadline: float = math.inf,
 ) -> str:
@@ -108,17 +130,22 @@ def output(
         out, _ = await answer
         return process.returncode, out
 
-    code, out = asyncio.run(wait())
+    try:
+        code, out = asyncio.run(wait())
+    except OSError as error:
+        cause = f"{command[0]} cannot be run: {error.strerror}."
+        raise ReplayError(cause, by_hand) from None
     if is_over():
         return ""
     if code != 0:
-        sys.exit(failed)
+        cause = f"{command[0]} ended with exit code {code}. Any error it gave is above."
+        raise ReplayError(cause, by_hand)
     return out.decode().strip()
 
 
 def in_cluster(
     *command: str,
-    failed: str = NOT_REPLAYED,
+    by_hand: str = "",
     signals: Sequence[int] = (),
     deadline: float = math.inf,
 ) -> str:
@@ -126,7 +153,7 @@ def in_cluster(
         *KUBECTL,
         *command,
         start_new_session=True,
-        failed=failed,
+        by_hand=by_hand,
         signals=signals,
         deadline=deadline,
     )
@@ -157,9 +184,24 @@ def only_replay() -> Generator[None]:
         yield
 
 
+def read_json(answer: str) -> dict[str, Any]:
+    try:
+        return json.loads(answer)
+    except ValueError:
+        raise ReplayError(NOT_READABLE) from None
+
+
+def three_parts(answer: str, mark: str) -> tuple[str, str, str]:
+    try:
+        first, second, third = answer.split(mark, 2)
+    except ValueError:
+        raise ReplayError(NOT_READABLE) from None
+    return first, second, third
+
+
 def next_number() -> int:
-    given = json.loads(in_cluster(*GET_REQUESTS, REQUESTS_ONLY))
-    taken = json.loads(query(FIND_TAKEN))
+    given = read_json(in_cluster(*GET_REQUESTS, REQUESTS_ONLY))
+    taken = read_json(query(FIND_TAKEN))
     not_taken = {
         number: request["version"]
         for number, request in given.items()
@@ -225,29 +267,29 @@ def chat(client: httpx2.Client, model: str, number: int) -> str:
 def set_limits(
     team: str,
     limits: tuple[str, str, str],
-    failed: str = NOT_REPLAYED,
+    by_hand: str = "",
 ) -> None:
     requests, tokens, chats = limits
     per_time = ("--requests-per-minute", requests, "--tokens-per-day", tokens)
     chats_at_once = ("--concurrent-requests", chats)
-    in_cluster(*KEYS, "limit", team, *per_time, *chats_at_once, failed=failed)
+    in_cluster(*KEYS, "limit", team, *per_time, *chats_at_once, by_hand=by_hand)
 
 
 @contextmanager
 def temporary_key() -> Generator[str]:
     team = f"replay-{secrets.token_hex(4)}"
     key = in_cluster(*KEYS, "create", team)
-    key_id = key.split("-", 2)[1]
+    _, key_id, _ = three_parts(key, "-")
     by_hand = NOT_TAKEN_BACK.format(key_id, team)
     try:
-        requests, tokens, chats = query(FIND_LIMITS.format(team)).split("|")
+        limits = three_parts(query(FIND_LIMITS.format(team)), "|")
         try:
             set_limits(team, (MANY, MANY, str(USERS)))
             yield key
         finally:
-            set_limits(team, (requests, tokens, chats), by_hand)
+            set_limits(team, limits, by_hand)
     finally:
-        in_cluster(*KEYS, "revoke", key_id, failed=by_hand)
+        in_cluster(*KEYS, "revoke", key_id, by_hand=by_hand)
 
 
 @contextmanager
@@ -272,7 +314,13 @@ def traffic(url: str, key: str) -> Generator[Counter[str]]:
         ) as client,
         ThreadPoolExecutor(USERS) as threads,
     ):
-        [model] = client.get("/v1/models").raise_for_status().json()["data"]
+        try:
+            answer = client.get("/v1/models").raise_for_status()
+        except httpx2.HTTPError as error:
+            problem = str(error).partition("\n")[0] or type(error).__name__
+            cause = f"The gateway at {url} did not list its models: {problem}."
+            raise ReplayError(cause) from None
+        [model] = answer.json()["data"]
         for each in range(USERS):
             threads.submit(ask_again_and_again, model["id"], each)
         try:
@@ -322,7 +370,7 @@ def watch(number: int, version: str, signals: list[int]) -> str:
         text, _, result = query(SHOW.format(number), signals).rpartition("|")
         if signals:
             break
-        if text != shown:
+        if text not in {"", shown}:
             seconds = time.monotonic() - began
             sys.stdout.write(f"{seconds:4.0f} s  {version}: {text}\n")
             sys.stdout.flush()
@@ -334,17 +382,26 @@ def watch(number: int, version: str, signals: list[int]) -> str:
 
 
 def run(arguments: argparse.Namespace) -> None:
-    number = next_number()
-    request = write_request(arguments.version, arguments.total_seconds)
-    submit = f"--set-json=controller.requests.{number}={request}"
-    started = output("scripts/cluster.sh", "start", *arguments.options, submit)
-    url = started.rpartition("ready on ")[2]
-    signals = collect_signals()
+    version = arguments.version
+    signals: list[int] = []
     answers: Counter[str] = Counter()
     result = "interrupted"
-    if wait_until_taken(number, request, signals):
-        with temporary_key() as key, traffic(url, key) as answers:
-            result = watch(number, arguments.version, signals)
+    still_runs = NOT_REPLAYED
+    try:
+        number = next_number()
+        request = write_request(version, arguments.total_seconds)
+        submit = f"--set-json=controller.requests.{number}={request}"
+        still_runs = NO_RESULT.format(number, version)
+        started = output("scripts/cluster.sh", "start", *arguments.options, submit)
+        url = started.rpartition("ready on ")[2]
+        signals = collect_signals()
+        if wait_until_taken(number, request, signals):
+            with temporary_key() as key, traffic(url, key) as answers:
+                result = watch(number, version, signals)
+                if result != "interrupted":
+                    still_runs = ""
+    except ReplayError as error:
+        sys.exit(" ".join(filter(None, (error.first_cause, error.by_hand, still_runs))))
     sys.stdout.write(
         f"The users got {answers['whole']} whole answers and {answers['failed']} "
         "errors.\n",

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sys
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -15,6 +16,9 @@ from local_llm_platform.controller.steps import Controller
 from local_llm_platform.gateway.side_port import serve_beside
 from local_llm_platform.keys.store import DATABASE_ERRORS
 from local_llm_platform.releases.versions import read_pinned_versions
+
+if TYPE_CHECKING:
+    from local_llm_platform.controller.book import ReleaseBook
 
 RETRY_SECONDS = 2
 
@@ -35,6 +39,7 @@ def main() -> None:
 
 async def _run(settings: Settings, requests: Requests) -> None:
     metrics = Metrics()
+    reported: set[int] = set()
     async with serve_beside(
         settings.metrics_host,
         settings.metrics_port,
@@ -42,13 +47,19 @@ async def _run(settings: Settings, requests: Requests) -> None:
     ):
         while True:
             try:
-                await _follow(settings, requests, metrics)
-            except DATABASE_ERRORS as error:
-                logger.warning("starting again after %r", error)
+                await _follow(settings, requests, metrics, reported)
+            except* DATABASE_ERRORS as errors:
+                causes = ", ".join(map(repr, errors.exceptions))
+                logger.warning("starting again after %s", causes)
             await asyncio.sleep(RETRY_SECONDS)
 
 
-async def _follow(settings: Settings, requests: Requests, metrics: Metrics) -> None:
+async def _follow(
+    settings: Settings,
+    requests: Requests,
+    metrics: Metrics,
+    reported: set[int],
+) -> None:
     model = Model(
         str(settings.model_url),
         settings.model_key.get_secret_value(),
@@ -60,8 +71,19 @@ async def _follow(settings: Settings, requests: Requests, metrics: Metrics) -> N
         model.server.client,
         prometheus.client,
         own_releases(url, requests) as book,
+        asyncio.TaskGroup() as tasks,
     ):
         logger.info("owns the releases with number %d", book.owner)
+        tasks.create_task(_show(book, metrics, settings.poll_seconds))
+        replaced = await book.find_replaced(requests)
+        for number in sorted(replaced - reported):
+            logger.warning(
+                "request %d in git, for %s, never starts, because another request "
+                "has used its number. Give it a new number",
+                number,
+                requests[number].version,
+            )
+        reported |= replaced
         controller = Controller(
             book,
             model,
@@ -71,8 +93,16 @@ async def _follow(settings: Settings, requests: Requests, metrics: Metrics) -> N
         )
         while True:
             await controller.advance()
-            metrics.show(await book.show())
             await asyncio.sleep(settings.poll_seconds)
+
+
+async def _show(book: ReleaseBook, metrics: Metrics, seconds: float) -> None:
+    try:
+        while True:
+            metrics.show(await book.show())
+            await asyncio.sleep(seconds)
+    finally:
+        metrics.clear()
 
 
 if __name__ == "__main__":

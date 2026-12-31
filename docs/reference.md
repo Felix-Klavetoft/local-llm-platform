@@ -362,7 +362,7 @@ The rules are in [alerts.yaml](../chart/monitoring/alerts.yaml). An alert goes o
 | `ModelDown` | Prometheus cannot read vLLM's metrics through the relay |
 | `MeasurementMissing` | A gateway shows no metrics, a gateway cannot count the chats in the database, or there is no reading of the GPU. The label `measurement` says which |
 | `ReleaseControllerDown` | Prometheus cannot read the release controller. A release that was going on stands still |
-| `ReleaseStopped` | The latest [release request](#release-a-model-version) was stopped. The label `reason` says why. It goes off at the next reading, without the minute, and stays until the next request has ended |
+| `ReleaseStopped` | The latest [release request](#release-a-model-version) was stopped. The label `reason` says why. It goes off at the next reading, without the minute, and stays until the next request has ended. It is not shown while the controller cannot read the database |
 
 - The alerts are shown in Grafana and Prometheus. Nobody gets a message.
 - The three limits of 5% are not exact: at a share of exactly 5%, the alert can go off or not.
@@ -509,6 +509,7 @@ kubectl --namespace local-llm-platform exec postgres-0 -- psql --username=postgr
 | Another version is ordered while two run | It waits until one of them is stopped, so that there are never three |
 | The cluster does not answer, or gives an answer that is not valid | The running versions go on as they are |
 | A vLLM ends, [hangs](#ask-whether-a-generation-has-ended), or is not ready after 120 seconds | It starts that version again after 5 seconds. The other version goes on |
+| It cannot save which vLLM it has started, such as on a full disk | It says why, stops that vLLM and tries again after 5 seconds. The other version goes on |
 | The supervisor is stopped with Ctrl-C, or with `kill` when it runs in the background | Running answers get 10 seconds, and then both versions are stopped. Nothing new starts in that time |
 | The supervisor crashes or gets `kill -9` | A small process beside each vLLM notices and kills that vLLM. The next start waits until they are gone, and starts the ordered versions again |
 
@@ -597,12 +598,13 @@ One command asks a model version 50 questions that are held back for this, and a
 | 0 | Approved |
 | 1 | Refused. The output and the report have the reasons |
 | 2 | The test did not start: an argument or the key is missing or not valid, or the report cannot be made, such as when the file exists |
+| 3 | The test ended, but the report could not be saved, such as on a full disk. The output has the result |
 
 The questions, and the rule for how many have to be right, are in `src/local_llm_platform/quality/questions.json`. [decisions.md](decisions.md#50-held-back-questions-decide-if-a-model-version-is-approved) says why. The questions are asked one at a time, with temperature 0 and at most 512 tokens per answer. A good answer has status 200 and exactly one choice, with a text and the finish reason `stop` or `length`. An empty text, or one that was cut off with `length`, counts as not right. At anything else, or when no answer is complete within 60 seconds, the test stops and the version is refused.
 
 The report is a JSON file with the result, the reasons, the model, the version, the commit of this repository, the start time, the settings and every answer. The commit ends with `-dirty` when a tracked file has changed since. The version is what you wrote. The test does not check it. If the server repeats the key in an answer, the output and the report have `[key]` in its place.
 
-A command that is stopped before it has a result leaves an empty report. That version is not approved.
+A command that is stopped before it has a result leaves an empty report. That version is not approved. After exit code 3, the file of the report is empty or not whole.
 
 ## Release a model version
 
@@ -653,7 +655,7 @@ A stop at any step sends all chats back to the active version, and [the alert `R
 | `reason` | What happened |
 | --- | --- |
 | `failed`, `slow_first_text`, `slow_total` | A limit was broken. The controller does not wait for 100 chats when that many bad ones would already break it |
-| `wrong_answers` | The quality test refused the version |
+| `wrong_answers` | The quality test refused the version. If the test broke off, it has no number of right answers, and the dashboard still shows the version's last whole test. An older controller saved a number for such a test too, and the dashboard shows that number until the version's next whole test |
 | `not_ready` | A version did not answer in time, or the candidate was down |
 | `too_few_chats` | A step did not get enough chats in time |
 | `measurements_missing` | Prometheus or a gateway did not answer, a gateway's measurements were old or not whole, or the previous version did not answer the fixed questions in time |
@@ -668,9 +670,10 @@ kubectl --namespace local-llm-platform logs deployment/release-controller
 ```
 
 - Give each request a new number, and never change or reuse one. The controller keeps its own copy when it takes a request, so a later change in git has no effect. It never tries a stopped request again. To try the version once more, add a new number.
+- [A replay](#replay-a-release) takes the next number of the same series. If a request in git has a number that another request has used, the controller never starts it. It says so in its log, once each time that it is started. The first command above shows the used numbers.
 - The waiting request with the lowest number goes first.
 - Requests that are in git when the cluster is new are marked `skipped`. The first version in `versions.json` is active then.
-- The controller can be stopped at any time. The next one reads the step from the database and goes on. A quality test that was going on starts from the beginning.
+- The controller can be stopped at any time. The next one reads the step from the database and goes on. A quality test that was going on starts from the beginning. The same happens when the controller loses the database.
 - To end a release by hand, take the candidate away as under [Two versions at once](#two-versions-at-once). In step 1 there is no candidate yet, so that changes nothing and the release goes on. While a candidate that was set by hand is there, no request starts.
 
 ### Replay a release
@@ -696,6 +699,8 @@ One command runs a whole release in your own cluster. It gives the controller a 
    ```
 
 The command looks every 2 seconds, prints each new step it sees, and ends with the result and how many whole answers and errors the users got. It exits with 0 only when the version is released. The version is active then, so replay another one next, such as `qwen3-4b-2507-4bit-1`. If you gave options to `scripts/cluster.sh start`, write them last. If a release is running, or the controller has not started a request yet, the command names it and stops before it changes anything. Start it again when that release has ended. It does the same when there is a [candidate that was set by hand](#two-versions-at-once), because no release starts while it is there. The questions begin when the controller has started this release. If it starts another request with the same number, or the command does not see this one start within 120 seconds, the command says so and asks nothing. It also stops when another replay is running on the same computer.
+
+If `kubectl` or `scripts/cluster.sh` fails, or the gateway does not list its model, the command ends with the cause. If the release may have started and the command has not seen its result, it also says so. The controller runs a started release to its end without the command. A gateway that goes away later gives errors in the count, and the command follows the release to its end.
 
 Ctrl-C, SIGTERM or a closed terminal ends the questions, also while the cluster does not answer the command. It then revokes the temporary key and puts the limits of its team back. Each run makes a team of its own, `replay-` and eight random characters. Ctrl-C and SIGTERM also show the totals so far. The controller then stops the release when a step has had too few chats for 10 minutes. After `kill -9` the key still works and the limits of its team stay raised. Take both back with the key id and the team that the command printed:
 

@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import time
@@ -15,8 +16,10 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="runs on macOS")
 
 REPLAY = Path(__file__).parents[1] / "scripts" / "replay.py"
 FAKE_KUBECTL = """#!/bin/sh
+PATH=/usr/bin:/bin
 echo "$*" >>calls
 case "$*" in
+*"$GONE_AFTER"*) rm kubectl; echo "$LAST_ANSWER"; exit "$LAST_CODE" ;;
 *"keys create"*) echo llmp-made0up-secret ;;
 *configmap*) echo "$GIVEN" ;;
 *json_object_agg*) echo "$TAKEN" ;;
@@ -52,19 +55,20 @@ class FakeGateway(BaseHTTPRequestHandler):
 
 
 def run_replay(folder: Path, port: int, **variables: str) -> CompletedProcess[str]:
-    start = f"#!/bin/sh\necho start >>calls\necho ready on http://127.0.0.1:{port}\n"
+    ready = f"ready on http://127.0.0.1:{port}"
+    start = f"#!/bin/sh\necho start >>calls\n[ ! -e broken ] || exit 1\necho {ready}\n"
     for file, script in (("scripts/cluster.sh", start), ("kubectl", FAKE_KUBECTL)):
         path = folder / file
         path.parent.mkdir(exist_ok=True)
         path.write_text(script)
         path.chmod(0o755)
     (folder / "scripts" / "replay.py").symlink_to(REPLAY)
-    path = f"{folder}{os.pathsep}{os.environ['PATH']}"
     usual = {"GIVEN": "{}", "TAKEN": "{}", "CANDIDATE": "", "REQUEST": "t|made-up"}
+    usual |= {"GONE_AFTER": "<never>", "LAST_CODE": "0"}
     return subprocess.run(
         [sys.executable, "scripts/replay.py", "qwen3-4b-2507-4bit-dwq-1"],
         cwd=folder,
-        env=os.environ | {"HOME": str(folder), "PATH": path} | usual | variables,
+        env=os.environ | {"HOME": str(folder), "PATH": str(folder)} | usual | variables,
         capture_output=True,
         check=False,
         start_new_session=True,
@@ -140,6 +144,78 @@ def test_a_replay_asks_nothing_when_another_request_took_its_number(
         "never starts. Start the replay again when release 7 has ended.\n"
     )
     assert "local_llm_platform.keys" not in (tmp_path / "calls").read_text()
+
+
+GONE = "kubectl cannot be run: No such file or directory."
+UNREADABLE = "kubectl gave no readable answer."
+NOT_REPLAYED = "The release was not replayed."
+NO_RESULT = (
+    "The replay has ended without the result of release 1 of qwen3-4b-2507-4bit-dwq-1. "
+    "If that release has started, or starts later, the release controller runs it to "
+    "its end."
+)
+FAILED = "kubectl ended with exit code 1. Any error it gave is above."
+BY_HAND = (
+    "The clean-up failed. Revoke the key made0up and lower the limits of the team "
+    "<team> by hand. docs/reference.md says how, under Replay a release."
+)
+SHIFTING = "shifting, with 10% of the chats|"
+
+
+@pytest.mark.parametrize(
+    ("variables", "said"),
+    [
+        ({"PATH": "scripts"}, [GONE, NOT_REPLAYED]),
+        ({"GIVEN": ""}, [UNREADABLE, NOT_REPLAYED]),
+        ({"TAKEN": ""}, [UNREADABLE, NOT_REPLAYED]),
+        ({"GONE_AFTER": "candidate_version FROM"}, [GONE, NO_RESULT]),
+        ({"GONE_AFTER": "SELECT request =", "LAST_ANSWER": "t|"}, [GONE, NO_RESULT]),
+        ({"GONE_AFTER": "keys create"}, [UNREADABLE, NO_RESULT]),
+        ({"GONE_AFTER": "keys create", "LAST_CODE": "1"}, [FAILED, NO_RESULT]),
+        ({"GONE_AFTER": "FROM teams"}, [UNREADABLE, BY_HAND, NO_RESULT]),
+        (
+            {"GONE_AFTER": "concat_ws", "LAST_ANSWER": SHIFTING},
+            [GONE, BY_HAND, NO_RESULT],
+        ),
+        (
+            {"GONE_AFTER": "concat_ws", "LAST_ANSWER": "released|released"},
+            [GONE, BY_HAND],
+        ),
+    ],
+)
+def test_a_replay_that_loses_kubectl_says_why_and_what_goes_on(
+    tmp_path: Path,
+    variables: dict[str, str],
+    said: list[str],
+) -> None:
+    with ThreadingHTTPServer(("127.0.0.1", 0), FakeGateway) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        ended = run_replay(tmp_path, server.server_port, **variables)
+        server.shutdown()
+
+    assert ended.returncode == 1
+    err = re.sub("replay-[0-9a-f]{8}", "<team>", ended.stderr)
+    assert err == " ".join(said) + "\n"
+
+
+def test_a_replay_that_loses_the_gateway_or_the_start_says_what_goes_on(
+    tmp_path: Path,
+) -> None:
+    away = run_replay(tmp_path, 1)
+    calls = (tmp_path / "calls").read_text()
+    (tmp_path / "scripts" / "replay.py").unlink()
+    (tmp_path / "broken").touch()
+    broken = run_replay(tmp_path, 1)
+
+    assert (away.returncode, broken.returncode) == (1, 1)
+    cause, _, rest = away.stderr.partition("refused. ")
+    assert cause.startswith("The gateway at http://127.0.0.1:1 did not list its models")
+    assert rest == f"{NO_RESULT}\n"
+    assert calls.endswith("revoke made0up\n")
+    assert broken.stderr == (
+        "scripts/cluster.sh ended with exit code 1. Any error it gave is above. "
+        f"{NO_RESULT}\n"
+    )
 
 
 @pytest.mark.parametrize(

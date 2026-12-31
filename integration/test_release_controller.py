@@ -74,6 +74,9 @@ BACK_TO_FIRST = (
     "candidate_version = NULL, candidate_share = 0, previous_version = NULL "
     "RETURNING owner"
 )
+BREAK_CONNECTIONS = (
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1"
+)
 MORE_CHATS = (
     "UPDATE release SET written_by = owner + 1, candidate_share = 50 RETURNING owner"
 )
@@ -415,6 +418,52 @@ def test_missing_measurements_end_a_release_although_its_controller_starts_again
             assert platform.result() == ("stopped", "measurements_missing")
         finally:
             podman("unpause", platform.prometheus)
+
+
+def test_no_release_metric_is_shown_while_the_database_is_silent(
+    platform: Platform,
+) -> None:
+    platform.model.put(f"/behaviors/{NEXT}/silent")
+
+    def shown(controller: Controller) -> list[str]:
+        return [each for each in controller.metrics() if each.startswith("llm_release")]
+
+    with platform.controller(REQUEST) as controller:
+        with platform.traffic("silent"):
+            platform.wait_for_stage(("testing", 0))
+        share = f'llm_release_share_percent{{version="{FIRST}"}} 100.0'
+        wait_until(lambda: share in shown(controller))
+        platform.database.tell("pause")
+        try:
+            wait_until(lambda: not shown(controller))
+            assert "starting again after" in controller.log.read_text()
+        finally:
+            platform.database.tell("unpause")
+        wait_until(lambda: share in shown(controller))
+
+
+def test_a_request_whose_number_another_one_has_used_is_named_once_in_the_log(
+    platform: Platform,
+) -> None:
+    used = REQUEST | {"version": FIRST}
+    with platform.controller(used):
+        assert platform.wait_for_end() == ("stopped", "request_not_possible")
+    said = (
+        f"release controller: request 1 in git, for {NEXT}, never starts, because "
+        "another request has used its number. Give it a new number\n"
+    )
+
+    def log_after_a_new_connection(controller: Controller) -> str:
+        wait_until(lambda: controller.owns)
+        platform.database.query(BREAK_CONNECTIONS, "controller")
+        wait_until(lambda: controller.log.read_text().count("owns the releases") == 2)
+        time.sleep(1)
+        return controller.log.read_text()
+
+    with platform.controller(REQUEST) as controller:
+        assert log_after_a_new_connection(controller).count(said) == 1
+    with platform.controller(used) as controller:
+        assert "never starts" not in log_after_a_new_connection(controller)
 
 
 def test_a_stopped_release_is_shown_until_the_next_one_ends(platform: Platform) -> None:

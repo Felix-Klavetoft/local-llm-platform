@@ -54,6 +54,7 @@ class Verdict:
     result: Literal["approved", "refused"]
     reasons: list[str]
     answers: list[Answer]
+    has_ended: bool
 
 
 class NoAnswerError(Exception):
@@ -100,7 +101,8 @@ async def judge(client: httpx2.AsyncClient, model: str) -> Verdict:
             f"{others_right} of the {len(questions['others'])} other answers are "
             f"right, and at least {needed} have to be",
         )
-    return Verdict("refused" if reasons else "approved", reasons, answers)
+    result = "refused" if reasons else "approved"
+    return Verdict(result, reasons, answers, has_ended=failure is None)
 
 
 async def _ask(client: httpx2.AsyncClient, model: str, prompt: str) -> Choice:

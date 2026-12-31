@@ -353,6 +353,63 @@ def test_a_supervisor_refuses_an_address_for_orders_without_http(mac: Mac) -> No
     assert "such as http://127.0.0.1:8081" in mac.log()
 
 
+TOO_SHORT = "--time-limit and --stop-limit have to be at least 1 second"
+NO_PORT = "--port has to be from 0 to 65535"
+
+
+@pytest.mark.parametrize(
+    ("option", "problem"),
+    [
+        ("--time-limit=0", TOO_SHORT),
+        ("--stop-limit=-5", TOO_SHORT),
+        ("--port=65536", NO_PORT),
+        ("--port=-1", NO_PORT),
+    ],
+)
+def test_a_supervisor_refuses_a_number_that_it_cannot_work_with(
+    mac: Mac,
+    option: str,
+    problem: str,
+) -> None:
+    with mac.supervisor("--alone", "--time-limit=1", "--port=0"):
+        wait_until(lambda: f"version {ONE} is ready on" in mac.log())
+        assert problem not in mac.log()
+    with mac.supervisor("--alone", option) as command:
+        assert command.wait(15) == 2
+    assert mac.log().endswith(f"error: {problem}\n")
+    assert mac.starts(ONE) == 1
+
+
+def test_a_version_whose_file_cannot_be_written_or_deleted_stops_no_other_one(
+    mac: Mac,
+    cluster: Cluster,
+) -> None:
+    folder = mac.folder / f".local/state/local-llm-platform/running-{mac.port}"
+    cluster.order(ONE)
+    with running(mac, cluster) as command:
+        mac.wait_for(ONE)
+        (folder / f".{TWO}").mkdir()
+        cluster.order(ONE, TWO)
+        wait_until(lambda: mac.log().count(f"version {TWO}: ") == 2)
+        reason = f"vLLM could not start: [Errno 21] Is a directory: '{folder / TWO}'"
+        assert f"model side: version {TWO}: {reason}\n" in mac.log()
+        mac.wait_for(ONE)
+        (folder / f".{TWO}").rmdir()
+        mac.wait_for(ONE, TWO)
+
+        (folder / TWO).unlink()
+        (folder / TWO).mkdir()
+        cluster.order(ONE)
+        wait_until(lambda: f"version {TWO} is stopped" in mac.log())
+        assert "the file of a vLLM that has ended stays: " in mac.log()
+        assert f"'{folder / TWO}'\n" in mac.log()
+        mac.wait_for(ONE)
+        assert mac.starts(ONE) == 1
+        (folder / TWO).rmdir()
+        command.terminate()
+        assert command.wait(15) == 0
+
+
 def test_only_versions_that_git_pins_can_start(mac: Mac, cluster: Cluster) -> None:
     with running(mac, cluster):
         for name in ("made-up-four", "../made-up-two", "$(touch made)", ""):

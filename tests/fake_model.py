@@ -87,6 +87,8 @@ class Calls:
         behavior = self.behaviors.get(version)
         last = chat.messages[-1]
         if last.content in RIGHT_ANSWERS:
+            if behavior == "silent":
+                await asyncio.sleep(3600)
             is_wrong = behavior == "wrong"
             last.content = WRONG_ANSWER if is_wrong else RIGHT_ANSWERS[last.content]
         breaks = behavior == "failing" and next(self.streams) % BREAKS_EACH == 0

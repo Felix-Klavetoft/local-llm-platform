@@ -205,24 +205,27 @@ class Supervisor:
         if not self._may_start(name):
             return None
         problem = None
-        async with start() as process:
-            logger.info("starting vLLM with version %s", name)
-            try:
-                await self._wait_until_ready(name, copy, process)
-                copy.closed.clear()
-                logger.info("version %s is ready on %s", name, self.address)
-                await first(
-                    self._wait_until_unused(name, copy),
-                    _fail_when_ended(process),
-                    _fail_when_closed(copy),
-                    _fail_when_silent(copy, self.stop_seconds),
-                )
-            except NotOrderedError:
-                pass
-            except FailedError as error:
-                problem = str(error)
-            finally:
-                copy.closed.set()
+        try:
+            async with start() as process:
+                logger.info("starting vLLM with version %s", name)
+                try:
+                    await self._wait_until_ready(name, copy, process)
+                    copy.closed.clear()
+                    logger.info("version %s is ready on %s", name, self.address)
+                    await first(
+                        self._wait_until_unused(name, copy),
+                        _fail_when_ended(process),
+                        _fail_when_closed(copy),
+                        _fail_when_silent(copy, self.stop_seconds),
+                    )
+                finally:
+                    copy.closed.set()
+        except NotOrderedError:
+            pass
+        except FailedError as error:
+            problem = str(error)
+        except OSError as error:
+            problem = f"vLLM could not start: {error}"
         copy.end_all()
         return problem
 

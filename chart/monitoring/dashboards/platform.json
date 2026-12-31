@@ -552,7 +552,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Right answers in the quality test, of 50",
-      "description": "The latest test of each model version. Empty before the first release.",
+      "description": "The latest whole test of each model version. Empty before the first release.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
