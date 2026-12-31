@@ -183,5 +183,5 @@ jq -n --slurpfile steps "$work/steps" --argjson logged "$logged" \
 jq -e '([.steps[] | select(.target == "gateway")] | {complete: (map(.complete) | add), answer_tokens: (map(.answer_tokens) | add)}) as $seen
 	| .usage_log.complete == $seen.complete and .usage_log.rows == $seen.complete and .usage_log.answer_tokens == $seen.answer_tokens' \
 	"$work/gateway.json" >/dev/null || fail "the usage log and k6 count differently: $(jq -c . "$work/gateway.json")"
-mv "$work/gateway.json" "$file"
+(set -o noclobber && cat "$work/gateway.json" >"$file") || fail "this round was not saved in $file. The error above says why"
 echo "done after $SECONDS seconds"

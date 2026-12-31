@@ -1,15 +1,23 @@
 import asyncio
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event
 from typing import NamedTuple
-lazy from pathlib import Path
 
 import asyncpg
 import pytest
 lazy import httpx2
 
-from integration.parts import Database, Key, gateway, gateway_process
+from integration.parts import (
+    Database,
+    Finished,
+    Key,
+    gateway,
+    gateway_process,
+    run,
+)
 from tests.test_gateway import ask, error_code
 
 LONGEST_CHECK_SECONDS = 10
@@ -169,6 +177,49 @@ def test_only_one_of_several_replacements_at_once_makes_a_key(
 
     assert sorted(finished.code or 0 for finished in done) == [0, 1, 1, 1, 1]
     assert sum(len(finished.out.splitlines()) for finished in done) == 1
+
+
+@pytest.mark.parametrize(
+    "redirect",
+    [
+        "",
+        ">&-",
+        pytest.param(
+            ">/dev/full",
+            marks=pytest.mark.skipif(
+                not Path("/dev/full").exists(),
+                reason="needs /dev/full",
+            ),
+        ),
+    ],
+)
+def test_a_new_key_that_cannot_be_written_changes_nothing(
+    database: Database,
+    gateways: list[httpx2.Client],
+    redirect: str,
+) -> None:
+    key = database.new_key("create", "payroll")
+    count = "SELECT count(*) FROM keys WHERE team = $1"
+    before = database.query(count, "payroll")
+    script = f"""import os, sys
+reader, writer = os.pipe()
+os.dup2(writer, 1)
+os.close(reader)
+os.execv("/bin/sh", ["sh", "-c", 'exec "$@" {redirect}', "sh", *sys.argv[1:]])
+"""
+
+    replaced = run(
+        sys.executable,
+        "-c",
+        script,
+        *(sys.executable, "-m", "local_llm_platform.keys", "replace", key.id),
+        GATEWAY_DATABASE_URL=database.url,
+    )
+
+    message = "the new key cannot be written to standard output, so nothing is changed"
+    assert replaced == Finished(1, "", f"keys: {message}\n")
+    assert database.query(count, "payroll") == before
+    assert statuses(gateways, key) == [200, 200]
 
 
 def test_a_request_with_no_single_active_key_is_refused(

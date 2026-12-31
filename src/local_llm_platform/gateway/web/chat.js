@@ -164,16 +164,16 @@ function takeBack(turn, problem) {
 
 async function readAnswer(turn, signal) {
 	const { response, sent } = await ask(turn.question, signal);
-	if (sent.length < turns.length) {
-		turns = sent;
-		(sent[0] ?? turn).element.before(cutLine);
-	}
 	for await (const { error, choices } of chunks(response)) {
 		if (error) {
 			throw new Problem(error.code, error.message);
 		}
 		for (const { delta, finish_reason: reason } of choices ?? []) {
 			turn.answer += delta.content ?? "";
+			if (turn.answer && sent.length < turns.length) {
+				turns = sent;
+				(sent[0] ?? turn).element.before(cutLine);
+			}
 			follow(() => {
 				turn.element.querySelector(".answer").textContent = turn.answer;
 				if (reason === "length") {

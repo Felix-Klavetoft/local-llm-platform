@@ -160,6 +160,7 @@ def test_chats_that_come_back_after_they_were_lost_wait_as_new_ones(
                 "UPDATE queue SET seen_at = seen_at - $1::interval",
                 LOST_AFTER,
             )
+        await store.keep_place(back)
         assert not await gets_in(new)
         assert not await gets_in(back)
         with pytest.raises(PlatformFullError):

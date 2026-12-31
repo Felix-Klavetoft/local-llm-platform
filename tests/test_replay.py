@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -20,9 +21,15 @@ case "$*" in
 *configmap*) echo "$GIVEN" ;;
 *json_object_agg*) echo "$TAKEN" ;;
 *"FROM teams"*) echo "60|100000|3" ;;
+*"candidate_version FROM"*) echo "$CANDIDATE" ;;
+*"SELECT request ="*) echo "$REQUEST" ;;
 *"FROM release"*)
     kill -s "$SIGNAL" -- "-$PPID"
-    sleep 1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        ! grep -q revoke calls || exit 0
+        sleep 1
+    done
+    echo "answered before the key was revoked" >>calls
     echo "shifting, with 10% of the chats|"
     ;;
 esac
@@ -53,10 +60,11 @@ def run_replay(folder: Path, port: int, **variables: str) -> CompletedProcess[st
         path.chmod(0o755)
     (folder / "scripts" / "replay.py").symlink_to(REPLAY)
     path = f"{folder}{os.pathsep}{os.environ['PATH']}"
+    usual = {"GIVEN": "{}", "TAKEN": "{}", "CANDIDATE": "", "REQUEST": "t|made-up"}
     return subprocess.run(
         [sys.executable, "scripts/replay.py", "qwen3-4b-2507-4bit-dwq-1"],
         cwd=folder,
-        env=os.environ | {"HOME": str(folder), "PATH": path, "GIVEN": "{}"} | variables,
+        env=os.environ | {"HOME": str(folder), "PATH": path} | usual | variables,
         capture_output=True,
         check=False,
         start_new_session=True,
@@ -79,7 +87,9 @@ def test_a_replay_that_is_stopped_takes_its_key_and_limits_back(
 
     assert (stopped.returncode, stopped.stderr) == (code, "")
     assert "The users got " in stopped.stdout
-    limits, revoked = (tmp_path / "calls").read_text().splitlines()[-2:]
+    calls = (tmp_path / "calls").read_text()
+    assert "answered before the key was revoked" not in calls
+    limits, revoked = calls.splitlines()[-2:]
     assert limits.endswith(
         " --requests-per-minute 60 --tokens-per-day 100000 --concurrent-requests 3",
     )
@@ -102,6 +112,59 @@ def test_a_replay_stops_before_it_changes_anything_when_a_release_has_not_ended(
     assert "SELECT" in calls
     assert "start\n" not in calls
     assert "local_llm_platform.keys" not in calls
+
+
+def test_a_replay_stops_before_it_changes_anything_when_a_candidate_is_set_by_hand(
+    tmp_path: Path,
+) -> None:
+    refused = run_replay(tmp_path, 0, CANDIDATE="made-up-2")
+
+    assert (refused.returncode, refused.stdout) == (1, "")
+    assert refused.stderr.startswith(
+        "made-up-2 is a candidate that somebody set by hand, and no release starts "
+        "while it is there. ",
+    )
+    calls = (tmp_path / "calls").read_text()
+    assert "start\n" not in calls
+    assert "local_llm_platform.keys" not in calls
+
+
+def test_a_replay_asks_nothing_when_another_request_took_its_number(
+    tmp_path: Path,
+) -> None:
+    refused = run_replay(tmp_path, 0, TAKEN='{"6": null}', REQUEST="f|made-up-2")
+
+    assert (refused.returncode, refused.stdout) == (1, "")
+    assert refused.stderr == (
+        "Another request, for made-up-2, came first and took the number 7, so yours "
+        "never starts. Start the replay again when release 7 has ended.\n"
+    )
+    assert "local_llm_platform.keys" not in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.parametrize(
+    "look",
+    ["test ! -e looked || echo 't|made-up'; touch looked", "sleep 5; echo 't|made-up'"],
+    ids=["starts late", "hangs"],
+)
+def test_a_replay_stops_waiting_for_a_release_that_it_does_not_see_start_in_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    look: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(replay, "LONGEST_WAIT_SECONDS", 1)
+    monkeypatch.setattr(replay, "KUBECTL", ("/bin/sh", "-c", look))
+    began = time.monotonic()
+
+    with pytest.raises(SystemExit) as stopped:
+        replay.wait_until_taken(7, "{}", [])
+
+    assert time.monotonic() - began < 5
+    assert stopped.value.code == (
+        "The replay did not see release 7 start within 1 seconds, so no questions "
+        "were asked. The release controller may have started it, or may still do so."
+    )
 
 
 def test_a_replay_stops_before_it_does_anything_when_another_one_runs(

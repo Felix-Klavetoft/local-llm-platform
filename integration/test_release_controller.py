@@ -341,7 +341,7 @@ def test_a_version_that_breaks_at_100_percent_and_ignores_a_stop_is_rolled_back(
     platform: Platform,
     change: str,
 ) -> None:
-    longer = REQUEST | {"last_step_seconds": 35}
+    longer = REQUEST | {"last_step_seconds": 35, "missing_seconds": 30}
     with (
         ThreadPoolExecutor() as threads,
         platform.controller(longer),

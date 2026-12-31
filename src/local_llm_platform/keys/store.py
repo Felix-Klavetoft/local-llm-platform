@@ -157,7 +157,8 @@ ON CONFLICT (id) DO UPDATE SET seen_at = clock_timestamp()
 
 KEEP_PLACE_AND_FIND_RELEASE = """
 WITH kept AS (
-    UPDATE queue SET seen_at = clock_timestamp() WHERE id = $1
+    UPDATE queue SET seen_at = clock_timestamp()
+    WHERE id = $1 AND seen_at >= clock_timestamp() - $2::interval
 )
 SELECT active_version, candidate_version, candidate_share FROM release
 """
@@ -311,7 +312,11 @@ class TeamStore:
 
     async def keep_place(self, reservation: UUID) -> Release:
         async with self.connection() as connection:
-            [row] = await connection.fetch(KEEP_PLACE_AND_FIND_RELEASE, reservation)
+            [row] = await connection.fetch(
+                KEEP_PLACE_AND_FIND_RELEASE,
+                reservation,
+                LOST_AFTER,
+            )
         return Release(*row)
 
     async def reserve(

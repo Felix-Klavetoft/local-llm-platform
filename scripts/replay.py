@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import math
 import os
 import secrets
 import signal
@@ -10,7 +11,7 @@ import sys
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 lazy import fcntl
@@ -21,7 +22,7 @@ from local_llm_platform.gateway.model_server import LAST_DATA, read_chunk
 from local_llm_platform.releases.versions import read_pinned_versions
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Sequence
 
 CLUSTER = os.environ.get("CLUSTER_NAME", "local-llm-platform")
 STATE = Path.home() / ".local/state/local-llm-platform/clusters"
@@ -51,6 +52,8 @@ QUESTIONS = (
 LONGEST_CHAT_SECONDS = 130
 TOTAL_SECONDS = (0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30)
 POLL_SECONDS = 2
+SIGNAL_SECONDS = 0.1
+LONGEST_WAIT_SECONDS = 120
 NOT_REPLAYED = "The release was not replayed. The error above says why."
 NOT_TAKEN_BACK = (
     "The error above stopped the clean-up. Revoke the key {} and lower the limits of "
@@ -61,6 +64,10 @@ SELECT coalesce(
     json_object_agg(number, CASE WHEN result IS NULL THEN request ->> 'version' END),
     '{}'
 ) FROM release_requests
+"""
+FIND_CANDIDATE = "SELECT candidate_version FROM release"
+FIND_REQUEST = """
+SELECT request = '{}', request ->> 'version' FROM release_requests WHERE number = {}
 """
 FIND_LIMITS = """
 SELECT requests_per_minute, tokens_per_day, concurrent_requests
@@ -79,29 +86,59 @@ def output(
     *command: str,
     start_new_session: bool = False,
     failed: str = NOT_REPLAYED,
+    signals: Sequence[int] = (),
+    deadline: float = math.inf,
 ) -> str:
+    def is_over() -> bool:
+        return bool(signals) or time.monotonic() >= deadline
+
     async def wait() -> tuple[int | None, bytes]:
         process = await asyncio.create_subprocess_exec(
             *command,
             stdout=subprocess.PIPE,
             start_new_session=start_new_session,
         )
-        out, _ = await process.communicate()
+        answer = asyncio.create_task(process.communicate())
+        while not answer.done() and not is_over():
+            await asyncio.wait({answer}, timeout=SIGNAL_SECONDS)
+        if sys.platform != "win32" and not answer.done():
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+        out, _ = await answer
         return process.returncode, out
 
     code, out = asyncio.run(wait())
+    if is_over():
+        return ""
     if code != 0:
         sys.exit(failed)
     return out.decode().strip()
 
 
-def in_cluster(*command: str, failed: str = NOT_REPLAYED) -> str:
-    return output(*KUBECTL, *command, start_new_session=True, failed=failed)
+def in_cluster(
+    *command: str,
+    failed: str = NOT_REPLAYED,
+    signals: Sequence[int] = (),
+    deadline: float = math.inf,
+) -> str:
+    return output(
+        *KUBECTL,
+        *command,
+        start_new_session=True,
+        failed=failed,
+        signals=signals,
+        deadline=deadline,
+    )
 
 
-def query(sql: str) -> str:
+def query(
+    sql: str,
+    signals: Sequence[int] = (),
+    deadline: float = math.inf,
+) -> str:
     psql = ("psql", "--username=postgres", "--no-psqlrc", "--tuples-only", "--no-align")
-    return in_cluster("exec", "postgres-0", "--", *psql, f"--command={sql}")
+    command = ("exec", "postgres-0", "--", *psql, f"--command={sql}")
+    return in_cluster(*command, signals=signals, deadline=deadline)
 
 
 @contextmanager
@@ -133,6 +170,12 @@ def next_number() -> int:
         sys.exit(
             f"Release {number} of {version} has not ended. "
             "Start the replay again when it has.",
+        )
+    if candidate := query(FIND_CANDIDATE):
+        sys.exit(
+            f"{candidate} is a candidate that somebody set by hand, and no release "
+            "starts while it is there. Take it away and start the replay again. "
+            "docs/reference.md says how, under Two versions at once.",
         )
     return max(map(int, taken), default=0) + 1
 
@@ -243,11 +286,39 @@ def collect_signals() -> list[int]:
     return signals
 
 
+def wait_until_taken(number: int, request: str, signals: list[int]) -> bool:
+    deadline = time.monotonic() + LONGEST_WAIT_SECONDS
+    while not signals:
+        found = query(FIND_REQUEST.format(request, number), signals, deadline)
+        if signals:
+            break
+        is_same, _, version = found.partition("|")
+        if is_same == "f":
+            sys.exit(
+                f"Another request, for {version}, came first and took the number "
+                f"{number}, so yours never starts. Start the replay again when "
+                f"release {number} has ended.",
+            )
+        seconds_left = deadline - time.monotonic()
+        if seconds_left <= 0:
+            sys.exit(
+                f"The replay did not see release {number} start within "
+                f"{LONGEST_WAIT_SECONDS} seconds, so no questions were asked. "
+                "The release controller may have started it, or may still do so.",
+            )
+        if is_same == "t":
+            return True
+        time.sleep(min(POLL_SECONDS, seconds_left))
+    return False
+
+
 def watch(number: int, version: str, signals: list[int]) -> str:
     began = time.monotonic()
     shown = ""
     while not signals:
-        text, _, result = query(SHOW.format(number)).rpartition("|")
+        text, _, result = query(SHOW.format(number), signals).rpartition("|")
+        if signals:
+            break
         if text != shown:
             seconds = time.monotonic() - began
             sys.stdout.write(f"{seconds:4.0f} s  {version}: {text}\n")
@@ -266,8 +337,11 @@ def run(arguments: argparse.Namespace) -> None:
     started = output("scripts/cluster.sh", "start", *arguments.options, submit)
     url = started.rpartition("ready on ")[2]
     signals = collect_signals()
-    with temporary_key() as key, traffic(url, key) as answers:
-        result = watch(number, arguments.version, signals)
+    answers: Counter[str] = Counter()
+    result = "interrupted"
+    if wait_until_taken(number, request, signals):
+        with temporary_key() as key, traffic(url, key) as answers:
+            result = watch(number, arguments.version, signals)
     sys.stdout.write(
         f"The users got {answers['whole']} whole answers and {answers['failed']} "
         "errors.\n",

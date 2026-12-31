@@ -286,6 +286,18 @@ def test_start_refuses_a_key_that_the_gateway_cannot_accept(
             50001,
             "CLUSTER_PORT=50000 scripts/cluster.sh start",
         ),
+        (
+            {"CLUSTER_PORT": "65534"},
+            "port 65534 or 65535",
+            55535,
+            "CLUSTER_PORT=55534 scripts/cluster.sh start",
+        ),
+        (
+            {"CLUSTER_PORT": ""},
+            "port 8080 or 8081",
+            18081,
+            "CLUSTER_PORT=18080 scripts/cluster.sh start",
+        ),
     ],
 )
 def test_start_says_how_to_move_to_free_ports_when_kind_makes_no_cluster(
@@ -316,6 +328,38 @@ def test_start_says_how_to_move_to_free_ports_when_kind_makes_no_cluster(
         ),
         f"  {start}",
     ]
+
+
+@pytest.mark.parametrize(
+    "port",
+    [
+        "true",
+        "8080a",
+        "-1",
+        "0",
+        "65535",
+        "18446744073709559696",
+        "08080",
+        "0x1f90",
+        "8080+1",
+        "a[$(touch $HOME/ran)0]",
+        " ",
+        "8080\n",
+    ],
+)
+def test_start_refuses_a_port_that_is_not_a_plain_number_before_it_makes_anything(
+    tmp_path: Path,
+    port: str,
+) -> None:
+    refused = cluster_command(tmp_path, "start", RELAY_KEY=KEY, CLUSTER_PORT=port)
+
+    assert refused.code == 1
+    assert refused.err == (
+        "CLUSTER_PORT has to be a whole number from 1 to 65534, written with only "
+        "digits and without a zero first. The supervisor's orders get the port after "
+        "it.\n"
+    )
+    assert {each.name for each in tmp_path.iterdir()} == {"programs"}
 
 
 @pytest.mark.parametrize("name", ["RELAY_KEY", "SUPERVISOR_KEY"])

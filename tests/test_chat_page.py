@@ -25,7 +25,7 @@ const read = (pieces) => {
 const streams = JSON.parse(readFileSync(0, "utf8"));
 console.log(JSON.stringify(await Promise.all(streams.map(read))));
 """
-SWITCH_TEAMS = """
+FAKE_PAGE = """
 import { registerHooks } from "node:module";
 const web = process.argv[1];
 registerHooks({
@@ -48,6 +48,7 @@ class Element {
     append(child) { this.children.push(child); }
     replaceChildren(...children) { this.children = children; }
     addEventListener(name, listener) { this.listeners[name] = listener; }
+    before(element) { element.above = this.part(".question").textContent; }
     remove() {}
     focus() {}
 }
@@ -55,6 +56,64 @@ class Element {
 const page = new Element();
 const at = (id) => page.part(id);
 globalThis.document = { getElementById: at, documentElement: page };
+const submit = async (form, field, text) => {
+    at(field).value = text;
+    at(form).listeners.submit({ preventDefault() {} });
+    while (at("open").disabled || at("send").textContent === "Stop") {
+        await new Promise(setImmediate);
+    }
+};
+"""
+LEAVE_OUT_TURNS = (
+    FAKE_PAGE
+    + """
+const stream = (...events) => new Response(
+    events.map((event) => `data: ${JSON.stringify(event)}\\n\\n`).join("") +
+        "data: [DONE]\\n\\n",
+);
+const text = (content) => stream({ choices: [{ delta: { content } }] });
+const tooLong = () => Response.json(
+    { error: { code: "context_length_exceeded" } },
+    { status: 400 },
+);
+const answers = [
+    text("one"),
+    tooLong(),
+    stream(
+        { choices: [{ delta: { content: "" } }] },
+        { error: { code: "model_timeout" } },
+    ),
+    tooLong(),
+    text("two"),
+    text("three"),
+];
+const chats = [];
+globalThis.fetch = async (path, { body }) => {
+    if (path === "/v1/models") {
+        return Response.json({ data: [{ id: "made-up-model" }] });
+    }
+    chats.push(JSON.parse(body).messages.map((each) => each.content));
+    return answers.shift();
+};
+await import(`${web}/chat.js`);
+
+const line = at("cut").content.firstElementChild;
+await submit("key-form", "key", "made-up-key");
+await submit("chat-form", "question", "first");
+await submit("chat-form", "question", "second");
+const failed = {
+    draft: at("question").value,
+    problem: at("problem").textContent,
+    line: line.above ?? null,
+};
+await submit("chat-form", "question", "third");
+await submit("chat-form", "question", "fourth");
+console.log(JSON.stringify({ chats, failed, line: line.above }));
+"""
+)
+SWITCH_TEAMS = (
+    FAKE_PAGE
+    + """
 const chats = [];
 let revoked = null;
 globalThis.fetch = async (path, { headers, body }) => {
@@ -71,13 +130,6 @@ globalThis.fetch = async (path, { headers, body }) => {
 };
 await import(`${web}/chat.js`);
 
-const submit = async (form, field, text) => {
-    at(field).value = text;
-    at(form).listeners.submit({ preventDefault() {} });
-    while (at("open").disabled || at("send").textContent === "Stop") {
-        await new Promise(setImmediate);
-    }
-};
 await submit("key-form", "key", "key-of-payroll");
 await submit("chat-form", "question", "first of payroll");
 revoked = "Bearer key-of-payroll";
@@ -88,6 +140,7 @@ const left = { draft: at("question").value, turns: at("turns").children.length }
 await submit("chat-form", "question", "first of support");
 console.log(JSON.stringify({ chats, problem, left }));
 """
+)
 
 
 def test_the_page_opens_without_a_key_and_may_load_only_its_own_files() -> None:
@@ -164,3 +217,29 @@ def test_a_rejected_key_takes_its_chat_with_it_before_the_next_team() -> None:
         },
         {"key": support, "texts": ["first of support"]},
     ]
+
+
+def test_the_page_keeps_earlier_turns_until_the_shorter_chat_gets_a_text() -> None:
+    finished = node(
+        ["--input-type=module", "--eval", LEAVE_OUT_TURNS, WEB.as_uri()],
+        return_completed_process=True,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    seen = json.loads(finished.stdout)
+    assert seen["chats"] == [
+        ["first"],
+        ["first", "one", "second"],
+        ["second"],
+        ["first", "one", "third"],
+        ["third"],
+        ["third", "two", "fourth"],
+    ]
+    assert seen["failed"] == {
+        "draft": "second",
+        "problem": "The answer took too long, so the gateway stopped it.",
+        "line": None,
+    }
+    assert seen["line"] == "third"

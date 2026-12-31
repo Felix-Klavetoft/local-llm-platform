@@ -87,7 +87,7 @@ create() {
 	rm -f "$KUBECONFIG"
 	trap '! has_mark 2>/dev/null || kind delete cluster --name "$cluster"' EXIT
 	trap 'exit 1' HUP INT TERM
-	local port=${CLUSTER_PORT:-8080}
+	local port=$1
 	local other=$((port < 50000 ? port + 10000 : port - 10000))
 	kind create cluster --name "$cluster" --image "$node_image" --wait 90s --config - <<-YAML ||
 		kind: Cluster
@@ -157,10 +157,12 @@ start() {
 	[ "$RELAY_KEY" != "$SUPERVISOR_KEY" ] || refuse "SUPERVISOR_KEY has to be another key than RELAY_KEY."
 	[ ${#RELAY_KEY} -ge 32 ] || refuse "RELAY_KEY has to have at least 32 characters. The relay accepts no shorter key."
 	[ ${#SUPERVISOR_KEY} -ge 32 ] || refuse "SUPERVISOR_KEY has to have at least 32 characters. The supervisor accepts no shorter key."
+	local port=${CLUSTER_PORT:-8080}
+	[[ $port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65534 ] || refuse "CLUSTER_PORT has to be a whole number from 1 to 65534, written with only digits and without a zero first. The supervisor's orders get the port after it."
 	wait_for_others
 	[ ! -e "$following" ] || refuse "Argo CD rolls out what is merged in the cluster $cluster. To start this checkout instead, run first: scripts/cluster.sh unfollow"
 	find_cluster
-	$exists || create
+	$exists || create "$port"
 	must_answer
 	local ports address
 	ports=$(engine port "$cluster-control-plane") || refuse "$engine did not say which ports the cluster $cluster has. Its error is above."

@@ -6,6 +6,7 @@ import re
 import secrets
 import sys
 from base64 import b64encode
+from contextlib import suppress
 from hashlib import pbkdf2_hmac, sha256
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -49,7 +50,7 @@ async def add_key(connection: Connection, team: str, before: str) -> Done:
         team,
         hash_key(key),
     )
-    message = f"{before}made key {key_id} for team {team}, shown only this once:"
+    message = f"{before}made key {key_id} for team {team}, shown only this once"
     return Done(message, key)
 
 
@@ -148,7 +149,36 @@ async def limit_platform(connection: Connection, arguments: argparse.Namespace) 
     )
 
 
-async def change_keys(url: str, arguments: argparse.Namespace) -> Done:
+def show_key(key: str) -> None:
+    message = "the new key cannot be written to standard output, so nothing is changed"
+    if sys.stdout is None:
+        raise RefusedError(message)
+    try:
+        sys.stdout.write(f"{key}\n")
+        sys.stdout.flush()
+    except OSError:
+        with suppress(OSError):
+            sys.stdout.close()
+        raise RefusedError(message) from None
+
+
+async def change(connection: Connection, arguments: argparse.Namespace) -> Done:
+    match arguments.command:
+        case "prepare":
+            return await prepare(connection)
+        case "create":
+            return await create(connection, arguments.team)
+        case "replace":
+            return await replace(connection, arguments.key_id)
+        case "limit":
+            return await limit(connection, arguments)
+        case "limit-platform":
+            return await limit_platform(connection, arguments)
+        case _:
+            return await revoke(connection, arguments.key_id)
+
+
+async def change_and_show(url: str, arguments: argparse.Namespace) -> str:
     connection = await asyncpg.connect(
         url,
         timeout=DATABASE_SECONDS,
@@ -156,19 +186,10 @@ async def change_keys(url: str, arguments: argparse.Namespace) -> Done:
     )
     try:
         async with connection.transaction():
-            match arguments.command:
-                case "prepare":
-                    return await prepare(connection)
-                case "create":
-                    return await create(connection, arguments.team)
-                case "replace":
-                    return await replace(connection, arguments.key_id)
-                case "limit":
-                    return await limit(connection, arguments)
-                case "limit-platform":
-                    return await limit_platform(connection, arguments)
-                case _:
-                    return await revoke(connection, arguments.key_id)
+            done = await change(connection, arguments)
+            if done.new_key:
+                show_key(done.new_key)
+            return done.message
     finally:
         connection.terminate()
 
@@ -238,7 +259,7 @@ def main() -> None:
     except ValidationError:
         sys.exit("Set GATEWAY_DATABASE_URL to postgresql://user:password@host/database")
     try:
-        done = asyncio.run(change_keys(str(url.get_secret_value()), arguments))
+        message = asyncio.run(change_and_show(str(url.get_secret_value()), arguments))
     except RefusedError as refused:
         sys.exit(f"keys: {refused}")
     except asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError:
@@ -246,9 +267,7 @@ def main() -> None:
     except DATABASE_ERRORS as error:
         reason = type(error).__name__
         sys.exit(f"keys: the database did not confirm the change ({reason})")
-    sys.stderr.write(f"keys: {done.message}\n")
-    if done.new_key:
-        sys.stdout.write(f"{done.new_key}\n")
+    sys.stderr.write(f"keys: {message}\n")
 
 
 if __name__ == "__main__":
