@@ -5,6 +5,9 @@ from typing import TYPE_CHECKING, override
 
 import uvicorn
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+
+from local_llm_platform.gateway.traces import DropUnreadBody, LogOnlyKnown
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
@@ -32,9 +35,16 @@ async def serve_beside(
     listener = socket.create_server((str(host), port))
     server = Server(
         uvicorn.Config(
-            Starlette(routes=[route]),
+            Starlette(
+                routes=[route],
+                middleware=[
+                    Middleware(LogOnlyKnown, {route.path}),
+                    Middleware(DropUnreadBody),
+                ],
+            ),
             lifespan="off",
             log_config=None,
+            proxy_headers=False,
             timeout_graceful_shutdown=1,
         ),
     )

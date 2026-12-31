@@ -1,7 +1,9 @@
 import asyncio
+import gc
 import json
 import logging
 import re
+import shlex
 import socket
 import threading
 import time
@@ -19,6 +21,8 @@ import httpx2
 import pytest
 import uvicorn
 from pydantic import ValidationError
+from uvicorn.main import main
+from uvicorn.protocols.http.h11_impl import RequestResponseCycle
 lazy from fastapi import FastAPI
 
 from local_llm_platform.gateway import completions
@@ -30,6 +34,7 @@ from local_llm_platform.gateway.slots import Slots
 from local_llm_platform.keys.quotas import (
     Caller,
     KeyRevokedError,
+    KnownCaller,
     Limits,
     OverWholeQuotaError,
     PlatformChats,
@@ -52,7 +57,8 @@ WHOLE: Json = {}
 STREAM: Json = {"stream": True}
 MODES = [WHOLE, STREAM]
 PROMPT_MARKER = "marker-in-the-prompt"
-MONITORING = Path(__file__).parents[1] / "chart" / "monitoring"
+ROOT = Path(__file__).parents[1]
+MONITORING = ROOT / "chart" / "monitoring"
 ALERTS = MONITORING / "alerts.yaml"
 DASHBOARD = MONITORING / "dashboards" / "platform.json"
 CLIENT_KEY = "key-of-the-client"
@@ -93,12 +99,14 @@ class StandInStore:
     async def clean_up(self) -> None:
         pass
 
-    async def find_caller(self, key: str) -> Caller | None:
+    async def find_caller(self, key: str) -> KnownCaller | None:
         await asyncio.sleep(self.key_check_seconds)
         if key == UNCHECKED_KEY:
             reason = "ConnectionRefusedError"
             raise DatabaseDownError(reason)
-        return CALLER if key == CLIENT_KEY else None
+        if key != CLIENT_KEY:
+            return None
+        return KnownCaller(CALLER, self.limits.concurrent_requests)
 
     async def find_release(self) -> Release:
         self.choosing += 1
@@ -171,8 +179,14 @@ class StandInStore:
 
 
 @contextmanager
-def serve(app: FastAPI) -> Generator[str]:
-    config = uvicorn.Config(app, port=0, log_config=None, timeout_graceful_shutdown=1)
+def serve(app: FastAPI, *, proxy_headers: bool = False) -> Generator[str]:
+    config = uvicorn.Config(
+        app,
+        port=0,
+        log_config=None,
+        proxy_headers=proxy_headers,
+        timeout_graceful_shutdown=1,
+    )
     server = uvicorn.Server(config)
     with config.bind_socket() as listener:
         thread = threading.Thread(target=server.run, args=([listener],))
@@ -278,14 +292,16 @@ def open_chat(
     gateway: httpx2.Client,
     body: Json,
     missing_bytes: int = 0,
+    key: str = CLIENT_KEY,
+    more_headers: bytes = b"",
 ) -> Generator[socket.socket]:
     content = json.dumps(body).encode()
     address = (gateway.base_url.host, gateway.base_url.port or 0)
     with socket.create_connection(address) as client:
         client.sendall(
             b"POST /v1/chat/completions HTTP/1.1\r\nHost: gateway\r\n"
-            b"Authorization: Bearer key-of-the-client\r\n"
-            b"Content-Length: %d\r\n\r\n%s" % (len(content) + missing_bytes, content),
+            b"%sAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s"
+            % (more_headers, key.encode(), len(content) + missing_bytes, content),
         )
         yield client
 
@@ -335,10 +351,10 @@ def test_the_supervisor_gets_its_orders_with_its_own_key(
     start_gateway: StartGateway,
     model: httpx2.Client,
     store: StandInStore,
+    orders_port: str,
 ) -> None:
-    port = free_port()
-    url = f"http://127.0.0.1:{port}/orders"
-    gateway = start_gateway(orders_port=port, supervisor_key=SUPERVISOR_KEY)
+    url = f"http://127.0.0.1:{orders_port}/orders"
+    gateway = start_gateway(orders_port=orders_port, supervisor_key=SUPERVISOR_KEY)
 
     def answer(key: str) -> httpx2.Response:
         headers = {"Authorization": f"Bearer {key}"}
@@ -720,6 +736,14 @@ CUT_OFF = (
         ("crash", WHOLE, ("failed", None)),
         ("cut", STREAM, ("failed", None)),
         (f"raw {CUT_OFF}", WHOLE, ("failed", Tokens(3, 4))),
+        ("reports 3 9", WHOLE, ("complete", Tokens(3, 9))),
+        ("reports 3 9", STREAM, ("complete", Tokens(3, 9))),
+        ("reports 3 10", WHOLE, ("complete", None)),
+        ("reports 3 10", STREAM, ("complete", None)),
+        ("reports 4 0", WHOLE, ("complete", None)),
+        ("reports 4 0", STREAM, ("complete", None)),
+        ("reports 2147483647 2147483647", WHOLE, ("complete", None)),
+        ("reports 2147483647 2147483647", STREAM, ("complete", None)),
         ("status 400", WHOLE, ("failed", None)),
         ("status 504", WHOLE, ("timed_out", None)),
         ("wait", WHOLE, ("timed_out", None)),
@@ -846,6 +870,33 @@ def test_a_team_with_nothing_left_is_refused_before_its_chat_is_counted(
     assert model.get("/calls").json()["counted"] == 0
 
 
+@pytest.mark.parametrize("key", [CLIENT_KEY, "unknown-key"])
+def test_an_answer_before_the_body_has_come_leaves_none_of_it_in_memory(
+    start_gateway: StartGateway,
+    key: str,
+) -> None:
+    gateway = start_gateway()
+    port = gateway.base_url.port or 0
+    body = b"x" * 60_000
+    with socket.create_connection(("127.0.0.1", port)) as client:
+        client.sendall(
+            b"POST /v1/no-such-path HTTP/1.1\r\nHost: gateway\r\n"
+            b"Authorization: Bearer %s\r\nContent-Length: 60001\r\n\r\n%s"
+            % (key.encode(), body),
+        )
+        status_line = client.makefile("rb").readline()
+        sender = client.getsockname()
+        [held] = [
+            bytes(each.body)
+            for each in gc.get_objects()
+            if isinstance(each, RequestResponseCycle)
+            and each.scope["client"] == sender
+        ]
+
+    assert status_line.split()[1] == (b"404" if key == CLIENT_KEY else b"401")
+    assert held == b""
+
+
 def test_no_more_chats_of_a_team_wait_to_be_counted_than_it_may_have_at_once(
     start_gateway: StartGateway,
     store: StandInStore,
@@ -865,7 +916,10 @@ def test_no_more_chats_of_a_team_wait_to_be_counted_than_it_may_have_at_once(
     assert counted == 2
     assert {error_code(each) for each in refused} == {"concurrent_requests_reached"}
     assert {each.json()["error"]["message"] for each in refused} == {
-        "the team may have 2 chats at once, running or waiting, try again in 5 seconds",
+        (
+            "2 chats of the team are still on their way in at this gateway, "
+            "and it takes no more at once, try again in 5 seconds"
+        ),
     }
     assert sorted(each.result().status_code for each in asked) == [200] * 2 + [429] * 18
     assert post(start_gateway(), ask()).status_code == 200
@@ -907,21 +961,23 @@ def test_a_late_answer_from_the_database_misses_no_chat_of_the_gateway(
     is_full: bool,
 ) -> None:
     gateway = start_gateway()
-    store.limits = store.limits._replace(concurrent_requests=1)
-    store.release = Release(ACTIVE, fake_model.CANDIDATE, 100)
-    store.is_full = is_full
-    model.put(f"/hanging-version/{fake_model.CANDIDATE}")
+    store.limits = store.limits._replace(concurrent_requests=2)
 
     with ThreadPoolExecutor(1) as threads, open_chat(gateway, ask("wait")):
         wait_for_open_calls(model, 1)
-        store.late = 2
-        second = threads.submit(post, gateway, ask())
-        wait_until(lambda: store.standings == 2)
-        model.post("/release")
-        wait_until(lambda: store.tries > 0)
-        store.late, store.is_full = 0, False
-        assert second.result().status_code == 429
-        assert error_code(second.result()) == "concurrent_requests_reached"
+        store.release = Release(ACTIVE, fake_model.CANDIDATE, 100)
+        store.is_full = is_full
+        model.put(f"/hanging-version/{fake_model.CANDIDATE}")
+        with open_chat(gateway, ask("wait")):
+            wait_for_open_calls(model, 2)
+            store.late = 3
+            third = threads.submit(post, gateway, ask())
+            wait_until(lambda: store.standings == 3)
+            model.post("/release")
+            wait_until(lambda: store.tries > 1)
+            store.late, store.is_full = 0, False
+            assert third.result().status_code == 429
+            assert "2 chats at once" in third.result().json()["error"]["message"]
 
 
 @pytest.mark.parametrize("changes", [{}, {"max_answer_tokens": "19"}])
@@ -1080,16 +1136,79 @@ def test_the_log_has_no_prompt_answer_or_key(
         assert secret not in caplog.text
 
 
-def test_the_access_log_has_no_key_from_the_query_string(
-    start_gateway: StartGateway,
+def log_of_a_request(
     caplog: pytest.LogCaptureFixture,
-) -> None:
+    port: int,
+    asked: str,
+) -> str:
     caplog.set_level(logging.INFO)
-
-    start_gateway().get("/v1/models", params={"api_key": CLIENT_KEY})
-
+    head = f"{asked} HTTP/1.1\r\nHost: gateway\r\nX-Forwarded-For: \x1b[2J10.1.2.3"
+    with socket.create_connection(("127.0.0.1", port)) as client:
+        client.sendall(f"{head}\r\n\r\n".encode())
+        client.recv(1)
+        host, own_port = client.getsockname()
     [line] = [each for each in caplog.records if each.name == "uvicorn.access"]
-    assert '"GET /v1/models HTTP/1.1" 200' in line.getMessage()
+    assert line.getMessage().startswith(f"{host}:{own_port} - ")
+    return line.getMessage()
+
+
+@pytest.mark.parametrize(
+    "asked_and_logged",
+    [
+        ("GET {path}", "GET {path}"),
+        (f"GET {{path}}?api_key={CLIENT_KEY}", "GET {path}"),
+        (f"GET {{path}}/{CLIENT_KEY}", "GET other"),
+        (f"GET /{CLIENT_KEY}{{path}}", "GET other"),
+        (f"GET http://{CLIENT_KEY}{{path}}", "GET other"),
+        (f"{CLIENT_KEY} {{path}}", "other {path}"),
+    ],
+)
+@pytest.mark.parametrize("path", ["/v1/models", "/orders"])
+def test_the_access_log_has_only_paths_and_methods_that_exist(
+    start_gateway: StartGateway,
+    orders_port: str,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+    asked_and_logged: tuple[str, str],
+) -> None:
+    gateway = start_gateway(orders_port=orders_port, supervisor_key=SUPERVISOR_KEY)
+    port = int(orders_port) if path == "/orders" else gateway.base_url.port or 0
+    asked, logged = (each.format(path=path) for each in asked_and_logged)
+
+    line = log_of_a_request(caplog, port, asked)
+
+    assert f' - "{logged} HTTP/1.1" ' in line
+
+
+def documented_command(text: str) -> list[str]:
+    [line] = re.findall(r"uv run (uvicorn .*gateway\.app:create_app .*) &", text)
+    return shlex.split(line)
+
+
+def image_command(text: str) -> list[str]:
+    [line] = re.findall(r"^CMD (.*)$", text, re.MULTILINE)
+    return json.loads(line)
+
+
+@pytest.mark.parametrize(
+    ("file", "read"),
+    [("docs/reference.md", documented_command), ("Dockerfile", image_command)],
+)
+def test_the_gateway_is_started_so_that_the_log_shows_who_really_asked(
+    caplog: pytest.LogCaptureFixture,
+    file: str,
+    read: Callable[[str], list[str]],
+) -> None:
+    [_, *options] = read((ROOT / file).read_text(encoding="utf-8"))
+    started_with = main.make_context("uvicorn", options).params
+
+    with serve(
+        fake_model.create_app(),
+        proxy_headers=started_with["proxy_headers"],
+    ) as url:
+        line = log_of_a_request(caplog, httpx2.URL(url).port or 0, "GET /calls")
+
+    assert line.endswith('"GET /calls HTTP/1.1" 200')
 
 
 def label_values(rules: str, name: str) -> set[tuple[str, str]]:
@@ -1154,6 +1273,11 @@ def free_port() -> str:
 
 @pytest.fixture(scope="module")
 def metrics_port() -> str:
+    return free_port()
+
+
+@pytest.fixture(scope="module")
+def orders_port() -> str:
     return free_port()
 
 

@@ -20,4 +20,4 @@ COPY src/local_llm_platform/quality local_llm_platform/quality
 COPY src/local_llm_platform/releases local_llm_platform/releases
 USER 10001:10001
 EXPOSE 8000
-CMD ["uvicorn", "--factory", "local_llm_platform.gateway.app:create_app", "--host=0.0.0.0", "--port=8000", "--timeout-keep-alive=75"]
+CMD ["uvicorn", "--factory", "local_llm_platform.gateway.app:create_app", "--host=0.0.0.0", "--port=8000", "--timeout-keep-alive=75", "--no-proxy-headers"]

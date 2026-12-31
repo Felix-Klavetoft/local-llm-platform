@@ -21,6 +21,11 @@ class Caller(NamedTuple):
     team: str
 
 
+class KnownCaller(NamedTuple):
+    caller: Caller
+    most_arriving: int
+
+
 class Tokens(NamedTuple):
     prompt: int
     answer: int

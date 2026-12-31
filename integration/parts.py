@@ -308,6 +308,7 @@ def gateway_process(
                 "local_llm_platform.gateway.app:create_app",
                 "--port=0",
                 "--log-level=debug",
+                "--no-proxy-headers",
             ],
             env=os.environ | variables,
             stdout=output,

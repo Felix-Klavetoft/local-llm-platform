@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from http import HTTPStatus
 from secrets import randbelow
 from typing import TYPE_CHECKING, Protocol
@@ -167,7 +167,7 @@ class Call:
     reply: Reply
     came_at: float
     is_upload_slow: bool
-    reservation: UUID = field(default_factory=uuid4)
+    reservation: UUID
     has_place: bool = False
     version: str | None = None
     usage: Tokens | None = None
@@ -232,9 +232,9 @@ def out_of_time(call: Call) -> GatewayError:
     return quotas_unavailable()
 
 
-async def pass_on(answer: httpx2.Response, call: Call) -> None:
+async def pass_on(answer: httpx2.Response, call: Call, reserved: Tokens) -> None:
     if not call.chat.stream:
-        content, call.usage, is_whole = await whole_answer(answer)
+        content, call.usage, is_whole = await whole_answer(answer, reserved)
         if not is_whole:
             raise model_error()
         await call.reply.write(content)
@@ -245,7 +245,7 @@ async def pass_on(answer: httpx2.Response, call: Call) -> None:
         chunk = event.chunk
         has_error = has_error or chunk.error is not None
         if chunk.is_usage_report:
-            call.usage = read_usage(chunk.usage)
+            call.usage = read_usage(chunk.usage, reserved)
             if not call.chat.wants_usage:
                 continue
         if call.first_text_at is None and chunk.has_text:
@@ -272,9 +272,33 @@ class ChatCompletions:
         self.quotas = quotas
         self.slots = slots
         self.metrics = metrics
+        self.arriving_chats: defaultdict[str, set[UUID]] = defaultdict(set)
         self.open_chats: defaultdict[str, set[UUID]] = defaultdict(set)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        arriving = self.arriving_chats[scope["caller"].team]
+        if len(arriving) >= scope["most_arriving"]:
+            message = (
+                f"{len(arriving)} chats of the team are still on their way in at "
+                "this gateway, and it takes no more at once"
+            )
+            raise refuse(
+                QuotaReachedError("concurrent_requests", message, BUSY_SECONDS),
+            )
+        reservation = uuid4()
+        arriving.add(reservation)
+        try:
+            await self.take_in(reservation, scope, receive, send)
+        finally:
+            arriving.discard(reservation)
+
+    async def take_in(
+        self,
+        reservation: UUID,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
         clock = asyncio.get_running_loop()
         began_at = clock.time()
         deadline = began_at + self.settings.max_seconds
@@ -298,7 +322,15 @@ class ChatCompletions:
         is_upload_slow = (
             came_at - began_at > LONGEST_UPLOAD_SHARE * self.settings.max_seconds
         )
-        call = Call(body, chat, scope["caller"], reply, came_at, is_upload_slow)
+        call = Call(
+            body,
+            chat,
+            scope["caller"],
+            reply,
+            came_at,
+            is_upload_slow,
+            reservation,
+        )
         try:
             is_answered = await run_until_hang_up(receive, self.answer(call, deadline))
         finally:
@@ -324,15 +356,15 @@ class ChatCompletions:
     async def answer(self, call: Call, deadline: float) -> None:
         try:
             async with asyncio.timeout_at(deadline):
-                version, answer_tokens = await self.reserve(call)
+                version, reserved = await self.reserve(call)
                 call.version = version
                 async with self.model.post(
                     version,
                     "/v1/chat/completions",
-                    call.chat.for_model(answer_tokens),
+                    call.chat.for_model(reserved.answer),
                     {"Generation-Id": str(call.reservation)},
                 ) as answer:
-                    await pass_on(answer, call)
+                    await pass_on(answer, call, reserved)
         except asyncio.CancelledError:
             if call.outcome != "complete":
                 call.outcome = "hung_up"
@@ -350,7 +382,7 @@ class ChatCompletions:
                 raise error from None
             await call.reply.hold_until_the_end(as_event(error.body))
 
-    async def reserve(self, call: Call) -> tuple[str, int]:
+    async def reserve(self, call: Call) -> tuple[str, Tokens]:
         try:
             release = await self.take_place(call)
             while True:
@@ -377,7 +409,7 @@ class ChatCompletions:
         call.chat = parse_chat(call.body)
         return standing.release
 
-    async def get_slot(self, call: Call, release: Release) -> tuple[str, int]:
+    async def get_slot(self, call: Call, release: Release) -> tuple[str, Tokens]:
         choice, prompt_tokens = await self.choose_version(call, release)
         call.version = None
         answer_tokens = fit_answer(
@@ -386,15 +418,18 @@ class ChatCompletions:
             self.settings.max_answer_tokens,
             self.settings.max_context_tokens,
         )
+        needed = Tokens(prompt_tokens, answer_tokens)
         call.has_place = True
         while True:
-            if await self.quotas.reserve(
+            has_slot = await self.quotas.reserve(
                 call.reservation,
                 call.caller,
                 choice,
-                Tokens(prompt_tokens, answer_tokens),
-            ):
-                return choice.version, answer_tokens
+                needed,
+            )
+            self.arriving_chats[call.caller.team].discard(call.reservation)
+            if has_slot:
+                return choice.version, needed
             await asyncio.sleep(QUEUE_POLL_SECONDS)
 
     async def choose_version(

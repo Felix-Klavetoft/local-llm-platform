@@ -208,20 +208,22 @@ def as_event(body: Mapping[str, object]) -> bytes:
     return b"data: " + json.dumps(body).encode() + EVENT_END
 
 
-def read_usage(usage: object) -> Tokens | None:
+def read_usage(usage: object, reserved: Tokens) -> Tokens | None:
     try:
         reported = ReportedUsage.model_validate(usage)
     except ValidationError:
         return None
-    return Tokens(reported.prompt_tokens, reported.completion_tokens)
+    tokens = Tokens(reported.prompt_tokens, reported.completion_tokens)
+    is_possible = tokens.prompt <= reserved.prompt and tokens.answer <= reserved.answer
+    return tokens if is_possible else None
 
 
-async def whole_answer(answer: httpx2.Response) -> WholeAnswer:
+async def whole_answer(answer: httpx2.Response, reserved: Tokens) -> WholeAnswer:
     content = await answer.aread()
     reported = read_as(WithUsage, content)
     return WholeAnswer(
         content,
-        read_usage(reported.usage) if reported else None,
+        read_usage(reported.usage, reserved) if reported else None,
         read_as(WholeChat, content) is not None,
     )
 

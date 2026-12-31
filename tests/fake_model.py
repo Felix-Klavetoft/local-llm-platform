@@ -185,6 +185,9 @@ def pieces(chat: Chat) -> list[bytes]:
         usage = None
     if chat.last_words[0] == "miscounted":
         usage = {"prompt_tokens": chat.tokens, "completion_tokens": True}
+    if chat.last_words[0] == "reports":
+        prompt, answer = map(int, chat.last_words[1:])
+        usage = {"prompt_tokens": prompt, "completion_tokens": answer}
     if chat.stream:
         with_usage = [event({"choices": [], "usage": usage})] if usage else []
         if chat.last_words[0] == "error":

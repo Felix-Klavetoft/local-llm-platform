@@ -2,10 +2,12 @@ import signal
 import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import timedelta
 from itertools import islice
 from uuid import UUID, uuid4
-lazy from collections.abc import Callable, Iterator
+lazy import socket
+lazy from collections.abc import Callable, Generator, Iterator
 
 import httpx2
 import pytest
@@ -26,8 +28,14 @@ from local_llm_platform.keys.quotas import (
     PlatformFullError,
     Tokens,
 )
-from tests.test_gateway import ask, chat_calls, error_code, wait_for_open_calls
-lazy from integration.parts import Gateway
+from tests.test_gateway import (
+    ask,
+    chat_calls,
+    error_code,
+    open_chat,
+    wait_for_open_calls,
+)
+lazy from integration.parts import Gateway, Key
 lazy from local_llm_platform.keys.store import TeamStore
 
 type LimitPlatform = Callable[[int, int], None]
@@ -113,6 +121,45 @@ def test_many_teams_at_once_in_two_gateways_never_pass_the_platform_limit(
     assert refused == {(503, "platform_full", "5")}
     statuses = [each.result().status_code for each in asked]
     assert sorted(statuses) == [200] * 8 + [503] * 32
+
+
+@contextmanager
+def unfinished_chat(gateway: httpx2.Client, key: Key) -> Generator[socket.socket]:
+    waits = b"Expect: 100-continue\r\n"
+    with open_chat(gateway, ask(), 9, key.text, waits) as client:
+        assert client.recv(25) == b"HTTP/1.1 100 Continue\r\n\r\n"
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("limit_of_the_team", "limits_of_the_platform"),
+    [(2, (50, 50)), (UNLIMITED, (1, 1))],
+)
+def test_a_team_fills_only_its_own_part_of_a_gateway_with_unfinished_chats(
+    database: Database,
+    gateways: list[httpx2.Client],
+    limit_platform: LimitPlatform,
+    limit_of_the_team: int,
+    limits_of_the_platform: tuple[int, int],
+) -> None:
+    limit_platform(*limits_of_the_platform)
+    name = f"unfinished-{limit_of_the_team}"
+    key = database.new_team(name, concurrent_requests=limit_of_the_team)
+    other = database.new_team(f"beside-{name}")
+    gateway, other_gateway = gateways
+
+    with unfinished_chat(gateway, key) as first, unfinished_chat(gateway, key):
+        refused = post(gateway, key)
+        assert refusal(refused) == (429, "concurrent_requests_reached", "5")
+        assert refused.json()["error"]["message"] == (
+            "2 chats of the team are still on their way in at this gateway, "
+            "and it takes no more at once, try again in 5 seconds"
+        )
+        assert post(gateway, other).status_code == 200
+        assert post(other_gateway, key).status_code == 200
+        first.sendall(b" " * 9)
+        assert first.recv(12) == b"HTTP/1.1 200"
+        assert post(gateway, key).status_code == 200
 
 
 def test_waiting_chats_get_in_by_turn_and_hold_no_connection(

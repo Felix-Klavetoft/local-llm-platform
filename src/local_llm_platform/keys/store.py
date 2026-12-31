@@ -15,6 +15,7 @@ from local_llm_platform.keys.quotas import (
     TOLD_TO_WAIT,
     Caller,
     KeyRevokedError,
+    KnownCaller,
     Limits,
     OverWholeQuotaError,
     PlatformChats,
@@ -47,7 +48,16 @@ DATABASE_ERRORS = (
     asyncpg.InternalClientError,
 )
 
-FIND_CALLER = "SELECT id, team FROM keys WHERE hash = $1 AND revoked_at IS NULL"
+FIND_CALLER = """
+SELECT
+    keys.id, keys.team,
+    least(
+        teams.concurrent_requests,
+        platform.concurrent_requests::bigint + platform.waiting_requests
+    )
+FROM keys JOIN teams ON teams.name = keys.team CROSS JOIN platform
+WHERE hash = $1 AND revoked_at IS NULL
+"""
 
 FIND_RELEASE = "SELECT active_version, candidate_version, candidate_share FROM release"
 
@@ -313,10 +323,13 @@ class TeamStore:
         except DATABASE_ERRORS as error:
             raise DatabaseDownError(type(error).__name__) from None
 
-    async def find_caller(self, key: str) -> Caller | None:
+    async def find_caller(self, key: str) -> KnownCaller | None:
         async with self.connection() as connection:
             row = await connection.fetchrow(FIND_CALLER, hash_key(key))
-        return Caller(*row) if row else None
+        if row is None:
+            return None
+        key_id, team, most_arriving = row
+        return KnownCaller(Caller(key_id, team), most_arriving)
 
     async def find_release(self) -> Release:
         async with self.connection() as connection:

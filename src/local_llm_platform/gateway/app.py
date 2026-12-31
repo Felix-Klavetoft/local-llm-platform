@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 lazy from starlette.requests import Request
 
-from local_llm_platform.gateway.access import DropQuery, KeyCheck, RequireKey
+from local_llm_platform.gateway.access import KeyCheck, RequireKey
 from local_llm_platform.gateway.chat_page import page_routes
 from local_llm_platform.gateway.completions import ChatCompletions, Quotas
 from local_llm_platform.gateway.errors import GatewayError
@@ -27,6 +27,7 @@ from local_llm_platform.gateway.orders import orders_route
 from local_llm_platform.gateway.settings import Settings
 from local_llm_platform.gateway.side_port import serve_beside
 from local_llm_platform.gateway.slots import Slots, SlotStore
+from local_llm_platform.gateway.traces import DropUnreadBody, LogOnlyKnown
 from local_llm_platform.keys.store import DatabaseDownError, TeamStore
 
 CLEAN_UP_SECONDS = 60
@@ -97,7 +98,6 @@ def build_app(settings: Settings, store: Store) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
         lifespan=hold_connections,
-        middleware=[Middleware(DropQuery)],
     )
 
     @app.exception_handler(GatewayError)
@@ -145,6 +145,9 @@ def build_app(settings: Settings, store: Store) -> FastAPI:
         ),
     ]
     paths = frozenset(f"/v1{route.path}" for route in routes)
+    open_paths = {route.path for route in app.routes if isinstance(route, Route)}
+    app.add_middleware(DropUnreadBody)
+    app.add_middleware(LogOnlyKnown, paths | open_paths)
     app.routes.append(
         Mount(
             "/v1",

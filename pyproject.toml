@@ -52,7 +52,7 @@ exhaustive = true
 name = "import-linter finds no module directly under local_llm_platform.gateway without a layer, and no import from one layer to a layer above it"
 type = "layers"
 containers = ["local_llm_platform.gateway"]
-layers = ["app", "orders", "access | chat_page | completions", "metrics | slots", "chat | model_server", "errors | settings | side_port"]
+layers = ["app", "orders", "access | chat_page | completions", "metrics | slots", "chat | model_server", "errors | settings | side_port", "traces"]
 exhaustive = true
 
 [[tool.importlinter.contracts]]

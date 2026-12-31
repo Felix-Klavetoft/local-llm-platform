@@ -276,6 +276,7 @@ What this does not protect against:
 - **A new pod has a head start.** kind lets a pod through until its network plugin knows the pod. [When this was tried](docs/decisions.md#only-the-pods-that-need-the-model-and-the-database-reach-them), new pods reached the relay's port for up to 0.48 seconds. The relay's key is what stops them.
 - **Name lookups are a way out.** A gateway that somebody has taken over can still send small amounts of data in the names that it asks DNS for.
 - **Whoever may use `kubectl port-forward` sees Grafana and Prometheus.** Neither asks for a login.
+- **Many connections at once can stop a gateway.** Each team can only have so many chats on their way in, but nothing limits the number of connections. [When this was tried](docs/decisions.md#one-row-is-both-the-reservation-and-the-usage-log), 1,500 connections that sent 128 KiB each at the same moment, without a key, took a gateway past its 256 MiB.
 - **Nobody filters the content** of questions and answers.
 
 ## Known limits
@@ -286,7 +287,7 @@ What this does not protect against:
 - **A release that goes through is no guarantee.** 100 chats without a failure only rule out a failure rate above about 3%.
 - **The quality test finds a version that is broken or clearly worse.** It does not find a small loss, because the questions are easy.
 - **Nobody gets a message from an alert.** Alerts are shown in Grafana and Prometheus. Prometheus keeps at most 24 hours or 400 MB, and starts empty in a new pod.
-- **The usage report depends on vLLM.** When a chat ends without one, such as after a hang-up, the team is charged for the question and the longest answer that it allowed.
+- **The usage report depends on vLLM.** When a chat ends without one, such as after a hang-up, or the report is higher than what was reserved, the team is charged for the question and the longest answer that it allowed.
 - **The GPU number covers the whole Mac**, also other programs.
 - **One check depends on vLLM's inside.** To know that a generation has ended, the platform reads a list that is no public interface of vLLM. Run `scripts/check_model_side.sh` after a change of vLLM's version.
 

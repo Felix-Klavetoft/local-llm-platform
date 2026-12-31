@@ -17,6 +17,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from local_llm_platform.gateway.errors import ErrorCode, GatewayError
+from local_llm_platform.gateway.traces import OTHER
 from local_llm_platform.keys.quotas import Outcome, Tokens
 from local_llm_platform.keys.store import DatabaseDownError
 
@@ -30,7 +31,6 @@ if TYPE_CHECKING:
     from local_llm_platform.releases.state import Release
 
 NO_STATUS = "none"
-OTHER_PATH = "other"
 RESULTS: dict[Outcome, str] = {
     "complete": "complete",
     "hung_up": "hung_up",
@@ -162,10 +162,10 @@ class CountRequests:
         self.app = app
         self.metrics = metrics
         self.paths = paths
-        metrics.show_requests_from_zero({*paths, OTHER_PATH})
+        metrics.show_requests_from_zero({*paths, OTHER})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope["path"] if scope["path"] in self.paths else OTHER_PATH
+        path = scope["path"] if scope["path"] in self.paths else OTHER
         status: int | str = NO_STATUS
 
         async def send_on(message: Message) -> None:

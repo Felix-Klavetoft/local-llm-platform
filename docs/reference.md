@@ -40,8 +40,10 @@ The gateway passes chats in the OpenAI format on to one model server, from clien
    export GATEWAY_MODEL_URL=http://127.0.0.1:8001
    export GATEWAY_MODEL_KEY=made-up-key-of-the-relay-in-32-chars
    export GATEWAY_MODEL_NAME=made-up-model
-   PYTHONPATH= uv run uvicorn --factory local_llm_platform.gateway.app:create_app --port 8000 --timeout-keep-alive 75 &
+   PYTHONPATH= uv run uvicorn --factory local_llm_platform.gateway.app:create_app --port 8000 --timeout-keep-alive 75 --no-proxy-headers &
    ```
+
+   With `--no-proxy-headers`, the log shows the address that a request came from, and never one that the request itself gives in `X-Forwarded-For`.
 
 5. When it says `Uvicorn running`, ask for an answer in that terminal:
 
@@ -91,6 +93,8 @@ Open `http://127.0.0.1:8000` with the gateway from the steps above, or `http://1
 
 Each request to a path under `/v1` needs one header `Authorization: Bearer <key>`. The gateway looks the key up in PostgreSQL for each request, before it reads the body.
 
+A key that a client puts in the path, after `?` or in place of the method is not written to the log. A line about a request has the path only when the gateway has that path, and the method only when it is one of HTTP's own. Otherwise it says `other`. The part after `?` is left out.
+
 | Status | Code | When |
 | --- | --- | --- |
 | 401 | `invalid_api_key` | The header is missing, sent twice or malformed, or the key is unknown or revoked |
@@ -113,18 +117,18 @@ A new key is the only thing on standard output. The database has only its SHA-25
 
 All keys of a team share its limits, in every gateway that uses the same database. A new team may start 60 requests per minute, use 100000 tokens per UTC day and have 3 chats at once. A changed limit holds for requests that reserve their tokens after the command has ended.
 
-Before a chat goes to the model, the gateway counts the tokens in its messages and reserves them together with the longest answer that the request allows. When the answer ends, the team is charged the tokens that the model server reports. If it reports none, such as after a hang-up or a broken stream, the team is charged the whole reservation.
+Before a chat goes to the model, the gateway counts the tokens in its messages and reserves them together with the longest answer that the request allows. When the answer ends, the team is charged the tokens that the model server reports. If it reports none, such as after a hang-up or a broken stream, the team is charged the whole reservation. The same holds when it reports more tokens than were reserved for the messages, or more than were reserved for the answer.
 
 | Status | Code | When |
 | --- | --- | --- |
 | 429 | `requests_per_minute_reached` | The team has started as many requests as it may in the last 60 seconds |
 | 429 | `tokens_per_day_reached` | The reservation does not fit in what is left of the day |
-| 429 | `concurrent_requests_reached` | The team has as many chats as it may at once, see [Chats at once](#chats-at-once) |
+| 429 | `concurrent_requests_reached` | The team has as many chats as it may at once, or as many on their way in as one gateway takes, see [Chats at once](#chats-at-once) |
 | 400 | `over_whole_quota` | The reservation is larger than the team's limit for a whole day. A lower `max_tokens` can help |
 | 503 | `platform_full` | The queue is full, its last place is kept for a client that was refused earlier, or no slot was free for this chat within `GATEWAY_MAX_SECONDS` |
 | 503 | `quotas_unavailable` | The key was checked, but then the database did not answer in time, or `prepare` has not run after an update. The gateway's log has the reason |
 
-A 429 has the header `Retry-After` with the seconds until that limit has room again: when enough requests are a minute old, or at the next midnight in UTC. Nobody knows when a chat ends, so `concurrent_requests_reached` and `platform_full` always say 5 seconds. If a team has reached several limits, the answer names the one with the longest wait. The gateway looks at the limits before it counts the tokens, and again after. The first time it knows only the longest answer that the request asks for, so it can miss that the messages do not fit in what is left of the day, or in a whole day. There can be room for tokens earlier, when a running answer turns out shorter than its reservation.
+A 429 has the header `Retry-After` with the seconds until that limit has room again: when enough requests are a minute old, or at the next midnight in UTC. Nobody knows when a chat ends, so `concurrent_requests_reached` and `platform_full` always say 5 seconds. The gateway checks the limit for chats on their way in alone, before the team's other limits. So that answer says 5 seconds also when another limit has a longer wait, and the next try can get a 429 for the other limit. The other limits are checked together. If a team has reached several of them, the answer names the one with the longest wait. The gateway looks at them before it counts the tokens, and again after. The first time it knows only the longest answer that the request asks for, so it can miss that the messages do not fit in what is left of the day, or in a whole day. There can be room for tokens earlier, when a running answer turns out shorter than its reservation.
 
 A request that gets one of these answers takes no place in the minute, uses no tokens and has no row in the log. There is one exception. If the database fails while it confirms the reservation, the answer is 503 `quotas_unavailable`, but the reservation can be saved. The request then counts in both limits with its whole reservation, and its row is `running` until it is marked `abandoned`. A chat counts in both limits from the moment it is let in, also if the model then fails. Only chats count, not `GET /v1/models`.
 
@@ -133,6 +137,7 @@ A request that gets one of these answers takes no place in the minute, uses no t
 Each chat that is let in takes a slot. The platform has 4 slots, and a team can hold 3 of them. When all slots are taken, up to 4 more chats wait in a queue, whichever gateway they came to. They have their places in the order they came.
 
 - A chat gets a slot when there is a free one for it and for each chat ahead of it. So the last free slot goes to the first in the queue. When more are free, a chat can start before one ahead of it, for example when that one has to count its prompt again after a change of the [model version](#model-versions). The one that was passed keeps its place, and a slot is kept free for it. The team's limits apply in the order the chats start.
+- A chat is on its way in from when the gateway has checked its key, before it reads the body, until the chat has a slot or a place in the queue, or has ended. Each gateway takes as many such chats of a team as the team may have at once, but never more than the platform's slots and places in the queue together. It refuses the next one without reading its body. It counts only its own chats, and only those that are on their way in at that moment.
 - A chat in the queue counts as one of its team's chats at once. Only its own gateway knows of a chat that has no slot and no place in the queue yet, for example while its tokens are counted. That gateway refuses the next chat when it already has as many chats of the team as the team may have at once. A chat in the queue does not count in requests per minute or tokens per day, and has no row in the log, until it gets a slot. All limits are checked again then, so a waiting chat can still get a 429.
 - A client that gets 503 because the queue is full keeps its turn. One place in the queue is kept for the key that was refused first, so clients that ask again at once cannot take every place. The key can use its turn from 5 seconds after the 503, as `Retry-After` says. If the queue is still full then, the key keeps its turn. A key that does not ask between 5 and 10 seconds after that 503 loses it. If the queue is full when it comes back later, it gets a new turn behind the others. A key has one turn at a time, so several clients with the same key share it.
 - A waiting chat gets 401 if its key is revoked. If the client hangs up, the chat leaves the queue.
